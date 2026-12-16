@@ -1,1 +1,210 @@
+import 'dart:convert';
+import 'dart:io';
+import '../models/admin_user_model.dart';
+import '../models/order_model.dart';
+import '../models/project_study_model.dart';
+import '../models/store_model.dart';
+import 'workspace_repository.dart';
 
+class ApiWorkspaceRepository implements WorkspaceRepository {
+  final String baseUrl;
+  String? authToken;
+  final Duration timeout;
+
+  ApiWorkspaceRepository({
+    required this.baseUrl,
+    this.authToken,
+    this.timeout = const Duration(seconds: 20),
+  });
+
+  Uri _buildUri(String path) {
+    final cleanBase = baseUrl.endsWith('/')
+        ? baseUrl.substring(0, baseUrl.length - 1)
+        : baseUrl;
+    final cleanPath = path.startsWith('/') ? path : '/$path';
+    return Uri.parse('$cleanBase$cleanPath');
+  }
+
+  Map<String, String> _headers() {
+    final headers = <String, String>{
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+    };
+    if (authToken != null && authToken!.trim().isNotEmpty) {
+      headers['Authorization'] = 'Bearer ${authToken!.trim()}';
+    }
+    return headers;
+  }
+
+  Future<dynamic> _request({
+    required String method,
+    required String path,
+    Object? body,
+  }) async {
+    final client = HttpClient();
+    client.connectionTimeout = timeout;
+
+    try {
+      final uri = _buildUri(path);
+      late HttpClientRequest request;
+
+      switch (method.toUpperCase()) {
+        case 'GET':
+          request = await client.getUrl(uri);
+          break;
+        case 'POST':
+          request = await client.postUrl(uri);
+          break;
+        case 'PUT':
+          request = await client.putUrl(uri);
+          break;
+        case 'DELETE':
+          request = await client.deleteUrl(uri);
+          break;
+        default:
+          throw UnsupportedError('HTTP method not supported: $method');
+      }
+
+      _headers().forEach((key, value) {
+        request.headers.set(key, value);
+      });
+
+      if (body != null) {
+        final encoded = utf8.encode(jsonEncode(body));
+        request.contentLength = encoded.length;
+        request.add(encoded);
+      }
+
+      final response = await request.close().timeout(timeout);
+      final responseBody = await response.transform(utf8.decoder).join();
+
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw HttpException(
+          'API request failed (${response.statusCode}): $responseBody',
+          uri: uri,
+        );
+      }
+
+      if (responseBody.trim().isEmpty) return null;
+      return jsonDecode(responseBody);
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  AdminUserModel _userFromJson(Map<String, dynamic> json) {
+    final rawPerms = json['permissions'];
+    final permissions = rawPerms is List
+        ? rawPerms.map((e) => e.toString()).toList()
+        : <String>[];
+    return AdminUserModel(
+      id: (json['id'] ?? '').toString(),
+      name: (json['name'] ?? json['full_name'] ?? '').toString(),
+      phoneOrEmail:
+          (json['phoneOrEmail'] ?? json['phone_or_email'] ?? json['phone'] ?? json['email'] ?? '')
+              .toString(),
+      role: (json['role'] ?? 'user').toString(),
+      isActive: (json['isActive'] ?? json['is_active'] ?? true) == true,
+      permissions: permissions,
+    );
+  }
+
+  Map<String, dynamic> _userToJson(AdminUserModel user) => {
+        'id': user.id,
+        'name': user.name,
+        'phone_or_email': user.phoneOrEmail,
+        'role': user.role,
+        'is_active': user.isActive,
+        'permissions': user.permissions,
+      };
+
+  @override
+  Future<WorkspaceSnapshot> loadAll() async {
+    final data = await _request(method: 'GET', path: '/api/workspace/bootstrap');
+    if (data is! Map<String, dynamic>) {
+      return const WorkspaceSnapshot();
+    }
+
+    final rawUsers = (data['users'] as List?) ?? const [];
+    final rawStores = (data['stores'] as List?) ?? const [];
+    final rawOrders = (data['orders'] as List?) ?? const [];
+    final rawStudies = (data['studies'] as List?) ?? const [];
+
+    return WorkspaceSnapshot(
+      users: rawUsers
+          .whereType<Map<String, dynamic>>()
+          .map(_userFromJson)
+          .toList(),
+      stores: rawStores
+          .whereType<Map<String, dynamic>>()
+          .map(StoreModel.fromJson)
+          .toList(),
+      orders: rawOrders
+          .whereType<Map<String, dynamic>>()
+          .map(OrderModel.fromJson)
+          .toList(),
+      studies: rawStudies
+          .whereType<Map<String, dynamic>>()
+          .map(ProjectStudyModel.fromJson)
+          .toList(),
+    );
+  }
+
+  @override
+  Future<void> saveUser(AdminUserModel user) async {
+    await _request(
+      method: 'POST',
+      path: '/api/admin/users/upsert',
+      body: _userToJson(user),
+    );
+  }
+
+  @override
+  Future<void> saveStore(StoreModel store) async {
+    await _request(
+      method: 'POST',
+      path: '/api/stores',
+      body: store.toJson(),
+    );
+  }
+
+  @override
+  Future<void> saveOrder(OrderModel order) async {
+    await _request(
+      method: 'POST',
+      path: '/api/orders',
+      body: order.toJson(),
+    );
+  }
+
+  @override
+  Future<void> saveStudy(ProjectStudyModel study) async {
+    await _request(
+      method: 'POST',
+      path: '/api/studies',
+      body: study.toJson(),
+    );
+  }
+
+  @override
+  Future<void> deleteStudy(String studyId) async {
+    await _request(
+      method: 'DELETE',
+      path: '/api/studies/$studyId',
+    );
+  }
+
+  @override
+  Future<void> syncAll(WorkspaceSnapshot snapshot) async {
+    await _request(
+      method: 'POST',
+      path: '/api/workspace/sync',
+      body: {
+        'users': snapshot.users.map(_userToJson).toList(),
+        'stores': snapshot.stores.map((s) => s.toJson()).toList(),
+        'orders': snapshot.orders.map((o) => o.toJson()).toList(),
+        'studies': snapshot.studies.map((st) => st.toJson()).toList(),
+      },
+    );
+  }
+}
