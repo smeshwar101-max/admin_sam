@@ -29,11 +29,3 @@ subprojects { subproject ->
 tasks.register("clean", Delete) {
     delete rootProject.buildDir
 }
-
-gradle.taskGraph.whenReady { taskGraph ->
-    taskGraph.allTasks.each { task ->
-        if (task.name.contains("AarMetadata")) {
-            task.enabled = false
-        }
-    }
-}
