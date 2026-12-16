@@ -5,11 +5,8 @@ import '../../models/admin_user_model.dart';
 import '../../models/order_model.dart';
 import '../../models/project_study_model.dart';
 import '../../models/store_model.dart';
-import '../../theme/sam_energy_theme.dart';
-import '../../widgets/order_details_dialog.dart';
-import '../../widgets/role_access_guard.dart';
+import '../../services/sam_calculator_bridge.dart';
 import '../../widgets/sam_brand_logo.dart';
-import '../../widgets/submit_order_from_study_sheet.dart';
 import '../store_catalog_management_screen.dart';
 import 'widgets/store_form_dialog.dart';
 import 'widgets/user_permission_dialog.dart';
@@ -41,12 +38,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   String _storeStatusFilter = 'all'; // all | active | inactive
   String _orderStatusFilter = 'all'; // all | OrderStatus.name
 
-  late final RoleAccessGuard _guard;
+  late final SamCalculatorBridge _bridge;
 
   @override
   void initState() {
     super.initState();
-    _guard = RoleAccessGuard(controller: widget.controller);
+    _bridge = SamCalculatorBridge(controller: widget.controller);
   }
 
   @override
@@ -66,7 +63,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
   void _showControllerErrorIfAny([String fallback = 'تعذر إتمام العملية.']) {
     final err = widget.controller.lastError ??
-        _guard.bridge.lastBridgeError ??
+        _bridge.lastBridgeError ??
         fallback;
     _showMessage(err);
   }
@@ -85,11 +82,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   }
 
   Future<void> _openUserPermissionDialog(AdminUserModel user) async {
-    if (!_guard.canManageUsers) {
-      _guard.showAccessDenied(
-        context,
-        customMessage: 'عذراً، لا تملك صلاحية تعديل المستخدمين أو الصلاحيات.',
-      );
+    if (!widget.controller.canManageUsers()) {
+      _showMessage('عذراً، لا تملك صلاحية تعديل المستخدمين أو الصلاحيات.');
       return;
     }
 
@@ -118,20 +112,16 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
   Future<void> _openStoreFormDialog({StoreModel? store}) async {
     final isEditing = store != null;
-    if (!isEditing && !_guard.canCreateStore) {
-      _guard.showAccessDenied(
-        context,
-        customMessage:
-            'عذراً، إضافة متجر جديد متاحة للأدمن فقط ولا يمكن للمستخدم أو التاجر إضافة متجر آخر.',
+    if (!isEditing && !widget.controller.canCreateStore()) {
+      _showMessage(
+        'عذراً، إضافة متجر جديد متاحة للأدمن فقط ولا يمكن للمستخدم أو التاجر إضافة متجر آخر.',
       );
       return;
     }
 
     if (isEditing && !widget.controller.canManageStore(store.id)) {
-      _guard.showAccessDenied(
-        context,
-        customMessage:
-            'عذراً، يمكنك إدارة متجرك المخصص فقط ولا يحق لك تعديل متاجر أخرى.',
+      _showMessage(
+        'عذراً، يمكنك إدارة متجرك المخصص فقط ولا يحق لك تعديل متاجر أخرى.',
       );
       return;
     }
@@ -157,10 +147,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   void _openStoreProducts(StoreModel store) {
     final admin = widget.controller.currentAdmin;
     if (admin == null || !admin.isActive || !admin.canViewStore(store.id)) {
-      _guard.showAccessDenied(
-        context,
-        customMessage:
-            'عذراً، يمكنك الاطلاع على متجرك المخصص فقط ولا يظهر لك باقي المتاجر.',
+      _showMessage(
+        'عذراً، يمكنك الاطلاع على متجرك المخصص فقط ولا يظهر لك باقي المتاجر.',
       );
       return;
     }
@@ -176,10 +164,10 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   }
 
   Future<void> _openCreateStudyDialog() async {
-    if (!_guard.canUseCalculator) {
-      _guard.showAccessDenied(
-        context,
-        customMessage: 'عذراً، لا تملك صلاحية عمل أو حفظ دراسة جديدة.',
+    if (!_bridge.canUseCalculator()) {
+      _showMessage(
+        _bridge.lastBridgeError ??
+            'عذراً، لا تملك صلاحية عمل أو حفظ دراسة جديدة.',
       );
       return;
     }
@@ -260,7 +248,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
     if (created == true && mounted) {
       final amount = double.tryParse(amountCtrl.text.trim()) ?? 0.0;
-      final study = _guard.bridge.recordStudyFromCalculator(
+      final study = _bridge.recordStudyFromCalculator(
         title: titleCtrl.text,
         studyType: studyType,
         estimatedTotal: amount,
@@ -280,49 +268,103 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   }
 
   Future<void> _openSubmitOrderSheet({ProjectStudyModel? study}) async {
-    if (!_guard.canSubmitOrder) {
-      _guard.showAccessDenied(
-        context,
-        customMessage: 'عذراً، لا تملك صلاحية إرسال فاتورة الشراء.',
+    if (!_bridge.canSubmitOrder()) {
+      _showMessage(
+        _bridge.lastBridgeError ??
+            'عذراً، لا تملك صلاحية إرسال فاتورة الشراء.',
       );
       return;
     }
 
-    final availableStores = _guard.storesForCurrentRole(onlyActive: true);
+    final availableStores = widget.controller.visibleActiveStores;
     if (availableStores.isEmpty) {
       _showMessage('لا توجد متاجر نشطة متاحة لإرسال الفاتورة.');
       return;
     }
 
-    final targetStudy = study ??
-        ProjectStudyModel(
-          id: 'quick_${DateTime.now().millisecondsSinceEpoch}',
-          title: 'فاتورة شراء مباشرة',
-          studyType: 'invoice',
-          estimatedTotal: 0,
-          notes: '',
-        );
+    final amountCtrl = TextEditingController(
+      text: (study != null && study.estimatedTotal > 0)
+          ? study.estimatedTotal.toStringAsFixed(0)
+          : '',
+    );
+    String selectedStoreId = availableStores.first.id;
 
-    final order = await showModalBottomSheet<OrderModel>(
+    final confirmed = await showDialog<bool>(
       context: context,
-      isScrollControlled: true,
-      builder: (ctx) => SubmitOrderFromStudySheet(
-        study: targetStudy,
-        availableStores: availableStores,
-        existingOrders: widget.controller.orders.toList(),
-        requesterName: widget.controller.currentAdmin?.name ?? 'مستخدم',
-        canSubmitOrder: _guard.canSubmitOrder,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: Text(study != null
+              ? 'إرسال فاتورة من دراسة: ${study.title}'
+              : 'إرسال فاتورة شراء جديدة'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              DropdownButtonFormField<String>(
+                value: selectedStoreId,
+                decoration: const InputDecoration(
+                  labelText: 'اختر المتجر',
+                  border: OutlineInputBorder(),
+                ),
+                items: availableStores
+                    .map(
+                      (s) => DropdownMenuItem<String>(
+                        value: s.id,
+                        child: Text('${s.name} (${s.cityOrBranch})'),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (val) {
+                  if (val != null) selectedStoreId = val;
+                },
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: amountCtrl,
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(
+                  labelText: 'قيمة الفاتورة',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('إلغاء'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('إرسال الفاتورة'),
+            ),
+          ],
+        ),
       ),
     );
 
-    if (order != null && mounted) {
-      final ok = widget.controller.createOrder(order);
-      if (!ok) {
+    if (confirmed == true && mounted) {
+      final store = availableStores.firstWhere(
+        (s) => s.id == selectedStoreId,
+        orElse: () => availableStores.first,
+      );
+      final amount = double.tryParse(amountCtrl.text.trim()) ?? 0.0;
+      final order = _bridge.submitInvoiceOrder(
+        store: store,
+        requesterName: widget.controller.currentAdmin?.name ?? 'مستخدم',
+        totalAmount: amount,
+        linkedStudyId: study?.id,
+      );
+
+      if (order == null) {
         _showControllerErrorIfAny('تعذّر إرسال فاتورة الشراء.');
       } else {
         _showMessage('تم إرسال الفاتورة بنجاح (#${order.id}).');
       }
     }
+
+    amountCtrl.dispose();
   }
 
   Future<void> _exportBackup() async {
@@ -350,7 +392,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   }
 
   Widget _buildOverviewTab() {
-    final storesCount = _guard.storesForCurrentRole().length;
+    final storesCount = widget.controller.visibleStores.length;
     final studiesCount = widget.controller.studies.length;
     final ordersCount = widget.controller.orders.length;
     final role = widget.controller.currentAdmin?.role ?? 'user';
@@ -406,7 +448,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           icon: const Icon(Icons.receipt_long_outlined),
           label: const Text('إرسال فاتورة شراء جديدة'),
         ),
-        if (_guard.canManageUsers) ...[
+        if (widget.controller.canManageUsers()) ...[
           const SizedBox(height: 16),
           OutlinedButton.icon(
             onPressed: _exportBackup,
@@ -425,7 +467,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   }
 
   Widget _buildStoresTab() {
-    final roleStores = _guard.storesForCurrentRole().where((store) {
+    final roleStores = widget.controller.visibleStores.where((store) {
       final matchesQuery = _storeQuery.isEmpty ||
           store.name.toLowerCase().contains(_storeQuery.toLowerCase()) ||
           store.cityOrBranch.toLowerCase().contains(_storeQuery.toLowerCase());
@@ -453,7 +495,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                 ),
               ),
               const SizedBox(width: 8),
-              if (_guard.canCreateStore)
+              if (widget.controller.canCreateStore())
                 ElevatedButton.icon(
                   onPressed: () => _openStoreFormDialog(),
                   icon: const Icon(Icons.add),
@@ -657,9 +699,20 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                         onTap: () {
                           showDialog(
                             context: context,
-                            builder: (_) => OrderDetailsDialog(
-                              order: order,
-                              statusLabel: _statusLabel(order.status),
+                            builder: (_) => AlertDialog(
+                              title: Text('تفاصيل الفاتورة ${order.id}'),
+                              content: Text(
+                                'المتجر: ${order.storeName}\n'
+                                'مقدم الطلب: ${order.requesterName}\n'
+                                'الإجمالي: ${order.totalAmount.toStringAsFixed(0)}\n'
+                                'الحالة: ${_statusLabel(order.status)}',
+                              ),
+                              actions: [
+                                TextButton(
+                                  onPressed: () => Navigator.pop(context),
+                                  child: const Text('إغلاق'),
+                                ),
+                              ],
                             ),
                           );
                         },
@@ -673,7 +726,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   }
 
   Widget _buildUsersTab() {
-    if (!_guard.canManageUsers) {
+    if (!widget.controller.canManageUsers()) {
       return const Center(
         child: Padding(
           padding: EdgeInsets.all(24),
