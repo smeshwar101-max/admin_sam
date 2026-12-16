@@ -3,9 +3,14 @@ import 'package:flutter/material.dart';
 import '../../controllers/app_workspace_controller.dart';
 import '../../models/admin_user_model.dart';
 import '../../models/order_model.dart';
+import '../../models/project_study_model.dart';
 import '../../models/store_model.dart';
 import '../../theme/sam_energy_theme.dart';
+import '../../widgets/order_details_dialog.dart';
+import '../../widgets/role_access_guard.dart';
 import '../../widgets/sam_brand_logo.dart';
+import '../../widgets/submit_order_from_study_sheet.dart';
+import '../store_catalog_management_screen.dart';
 import 'widgets/store_form_dialog.dart';
 import 'widgets/user_permission_dialog.dart';
 
@@ -36,12 +41,34 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   String _storeStatusFilter = 'all'; // all | active | inactive
   String _orderStatusFilter = 'all'; // all | OrderStatus.name
 
+  late final RoleAccessGuard _guard;
+
+  @override
+  void initState() {
+    super.initState();
+    _guard = RoleAccessGuard(controller: widget.controller);
+  }
+
   @override
   void dispose() {
     _userSearchController.dispose();
     _storeSearchController.dispose();
     _orderSearchController.dispose();
     super.dispose();
+  }
+
+  void _showMessage(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  void _showControllerErrorIfAny([String fallback = 'تعذر إتمام العملية.']) {
+    final err = widget.controller.lastError ??
+        _guard.bridge.lastBridgeError ??
+        fallback;
+    _showMessage(err);
   }
 
   String _statusLabel(OrderStatus status) {
@@ -58,9 +85,10 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   }
 
   Future<void> _openUserPermissionDialog(AdminUserModel user) async {
-    if (!widget.controller.canManageUsers()) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('لا تملك صلاحية تعديل المستخدمين')),
+    if (!_guard.canManageUsers) {
+      _guard.showAccessDenied(
+        context,
+        customMessage: 'عذراً، لا تملك صلاحية تعديل المستخدمين أو الصلاحيات.',
       );
       return;
     }
@@ -77,335 +105,469 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         role: updatedUser.role,
         isActive: updatedUser.isActive,
         permissions: updatedUser.permissions,
+        storeId: updatedUser.storeId,
       );
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            saved
-                ? 'تم تحديث دور وصلاحيات ${updatedUser.name}'
-                : 'تعذر التحديث: لا تملك صلاحية إدارة المستخدمين',
-          ),
-        ),
-      );
+
+      if (!saved) {
+        _showControllerErrorIfAny('تعذّر تحديث صلاحيات المستخدم.');
+      } else {
+        _showMessage('تم تحديث بيانات وصلاحيات ${updatedUser.name}.');
+      }
     }
   }
 
-  Future<void> _openStoreFormDialog({StoreModel? existingStore}) async {
-    final admin = widget.controller.currentAdmin;
-    if (admin == null || !admin.hasPermission('manage_stores')) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('لا تملك صلاحية إدارة المتاجر')),
+  Future<void> _openStoreFormDialog({StoreModel? store}) async {
+    final isEditing = store != null;
+    if (!isEditing && !_guard.canCreateStore) {
+      _guard.showAccessDenied(
+        context,
+        customMessage:
+            'عذراً، إضافة متجر جديد متاحة للأدمن فقط ولا يمكن للمستخدم أو التاجر إضافة متجر آخر.',
       );
       return;
     }
 
-    final savedStore = await showDialog<StoreModel>(
+    if (isEditing && !widget.controller.canManageStore(store.id)) {
+      _guard.showAccessDenied(
+        context,
+        customMessage:
+            'عذراً، يمكنك إدارة متجرك المخصص فقط ولا يحق لك تعديل متاجر أخرى.',
+      );
+      return;
+    }
+
+    final result = await showDialog<StoreModel>(
       context: context,
       barrierDismissible: false,
-      builder: (context) => StoreFormDialog(store: existingStore),
+      builder: (context) => StoreFormDialog(store: store),
     );
 
-    if (savedStore != null && mounted) {
-      widget.controller.addOrUpdateStore(savedStore);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            existingStore != null
-                ? 'تم تحديث بيانات ${savedStore.name}'
-                : 'تمت إضافة المتجر ${savedStore.name}',
-          ),
+    if (result != null && mounted) {
+      final ok = widget.controller.addOrUpdateStore(result);
+      if (!ok) {
+        _showControllerErrorIfAny('تعذّر حفظ بيانات المتجر.');
+      } else {
+        _showMessage(
+          isEditing ? 'تم تحديث بيانات المتجر.' : 'تمت إضافة المتجر بنجاح.',
+        );
+      }
+    }
+  }
+
+  void _openStoreProducts(StoreModel store) {
+    final admin = widget.controller.currentAdmin;
+    if (admin == null || !admin.isActive || !admin.canViewStore(store.id)) {
+      _guard.showAccessDenied(
+        context,
+        customMessage:
+            'عذراً، يمكنك الاطلاع على متجرك المخصص فقط ولا يظهر لك باقي المتاجر.',
+      );
+      return;
+    }
+
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => StoreCatalogManagementScreen(
+          controller: widget.controller,
+          store: store,
         ),
-      );
-    }
+      ),
+    );
   }
 
-  Future<void> _runExport(Future<String> Function() action) async {
-    try {
-      final path = await action();
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('تم تجهيز ملف Excel بنجاح: $path')),
+  Future<void> _openCreateStudyDialog() async {
+    if (!_guard.canUseCalculator) {
+      _guard.showAccessDenied(
+        context,
+        customMessage: 'عذراً، لا تملك صلاحية عمل أو حفظ دراسة جديدة.',
       );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('تعذر تصدير ملف Excel: $e')),
-      );
+      return;
     }
-  }
 
-  Future<void> _handleExportBackup() async {
-    try {
-      final path = await widget.controller.exportDatabaseBackup();
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('تم تصدير النسخة الاحتياطية: $path')),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('فشل تصدير النسخة الاحتياطية: $e')),
-      );
-    }
-  }
+    final titleCtrl = TextEditingController();
+    final amountCtrl = TextEditingController();
+    final notesCtrl = TextEditingController();
+    String studyType = 'home';
 
-  Future<void> _handleRestoreBackup() async {
-    try {
-      final result = await FilePicker.platform.pickFiles(type: FileType.any);
-      final selectedPath = result?.files.single.path;
-      if (selectedPath == null) return;
-
-      await widget.controller.restoreBackupAndReload(selectedPath);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('تمت استعادة النسخة الاحتياطية وتحديث البيانات بنجاح.'),
-        ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('فشلت استعادة النسخة الاحتياطية: $e')),
-      );
-    }
-  }
-
-  Widget _buildSearchFilterAndExportBar({
-    required TextEditingController searchController,
-    required String searchHint,
-    required String query,
-    required ValueChanged<String> onQueryChanged,
-    required VoidCallback onClearQuery,
-    required List<({String value, String label})> statusOptions,
-    required String selectedStatus,
-    required ValueChanged<String> onStatusSelected,
-    required Future<void> Function() onExportExcel,
-  }) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          TextField(
-            controller: searchController,
-            onChanged: onQueryChanged,
-            decoration: InputDecoration(
-              hintText: searchHint,
-              filled: true,
-              fillColor: Colors.white,
-              prefixIcon: const Icon(Icons.search),
-              suffixIcon: query.isNotEmpty
-                  ? IconButton(
-                      tooltip: 'مسح البحث',
-                      icon: const Icon(Icons.clear),
-                      onPressed: () {
-                        searchController.clear();
-                        onClearQuery();
-                      },
-                    )
-                  : null,
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-              isDense: true,
+    final created = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: const Text('دراسة منظومة جديدة'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: titleCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'عنوان الدراسة / المشروع',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  value: studyType,
+                  decoration: const InputDecoration(
+                    labelText: 'نوع المنظومة',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: const [
+                    DropdownMenuItem(value: 'home', child: Text('منزلية')),
+                    DropdownMenuItem(value: 'factory', child: Text('مصانع')),
+                    DropdownMenuItem(value: 'pump', child: Text('غطاس / زراعي')),
+                  ],
+                  onChanged: (val) {
+                    if (val != null) studyType = val;
+                  },
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: amountCtrl,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'التكلفة التقديرية',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: notesCtrl,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    labelText: 'ملاحظات الدراسة',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
             ),
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('إلغاء'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('حفظ الدراسة'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (created == true && mounted) {
+      final amount = double.tryParse(amountCtrl.text.trim()) ?? 0.0;
+      final study = _guard.bridge.recordStudyFromCalculator(
+        title: titleCtrl.text,
+        studyType: studyType,
+        estimatedTotal: amount,
+        summaryNotes: notesCtrl.text,
+      );
+
+      if (study == null) {
+        _showControllerErrorIfAny('تعذّر حفظ الدراسة.');
+      } else {
+        _showMessage('تم حفظ الدراسة: ${study.title}');
+      }
+    }
+
+    titleCtrl.dispose();
+    amountCtrl.dispose();
+    notesCtrl.dispose();
+  }
+
+  Future<void> _openSubmitOrderSheet({ProjectStudyModel? study}) async {
+    if (!_guard.canSubmitOrder) {
+      _guard.showAccessDenied(
+        context,
+        customMessage: 'عذراً، لا تملك صلاحية إرسال فاتورة الشراء.',
+      );
+      return;
+    }
+
+    final availableStores = _guard.storesForCurrentRole(onlyActive: true);
+    if (availableStores.isEmpty) {
+      _showMessage('لا توجد متاجر نشطة متاحة لإرسال الفاتورة.');
+      return;
+    }
+
+    final targetStudy = study ??
+        ProjectStudyModel(
+          id: 'quick_${DateTime.now().millisecondsSinceEpoch}',
+          title: 'فاتورة شراء مباشرة',
+          studyType: 'invoice',
+          estimatedTotal: 0,
+          notes: '',
+        );
+
+    final order = await showModalBottomSheet<OrderModel>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => SubmitOrderFromStudySheet(
+        study: targetStudy,
+        availableStores: availableStores,
+        existingOrders: widget.controller.orders.toList(),
+        requesterName: widget.controller.currentAdmin?.name ?? 'مستخدم',
+        canSubmitOrder: _guard.canSubmitOrder,
+      ),
+    );
+
+    if (order != null && mounted) {
+      final ok = widget.controller.createOrder(order);
+      if (!ok) {
+        _showControllerErrorIfAny('تعذّر إرسال فاتورة الشراء.');
+      } else {
+        _showMessage('تم إرسال الفاتورة بنجاح (#${order.id}).');
+      }
+    }
+  }
+
+  Future<void> _exportBackup() async {
+    try {
+      await widget.controller.exportDatabaseBackup();
+      _showMessage('تم تصدير النسخة الاحتياطية بنجاح.');
+    } catch (e) {
+      _showMessage('تعذر تصدير النسخة الاحتياطية: $e');
+    }
+  }
+
+  Future<void> _restoreBackup() async {
+    try {
+      final picked = await FilePicker.platform.pickFiles(
+        type: FileType.any,
+      );
+      final path = picked?.files.single.path;
+      if (path == null || path.isEmpty) return;
+
+      await widget.controller.restoreBackupAndReload(path);
+      _showMessage('تمت استعادة النسخة الاحتياطية وتحديث البيانات.');
+    } catch (e) {
+      _showMessage('تعذر استعادة النسخة الاحتياطية: $e');
+    }
+  }
+
+  Widget _buildOverviewTab() {
+    final storesCount = _guard.storesForCurrentRole().length;
+    final studiesCount = widget.controller.studies.length;
+    final ordersCount = widget.controller.orders.length;
+    final role = widget.controller.currentAdmin?.role ?? 'user';
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Row(
+              children: [
+                const SamBrandLogo(size: 46),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        widget.controller.currentAdmin?.name ?? 'حساب النظام',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 16,
+                        ),
+                      ),
+                      Text('الدور الحالي: $role'),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          children: [
+            _StatCard(label: 'المتاجر المتاحة', value: '$storesCount'),
+            _StatCard(label: 'الدراسات', value: '$studiesCount'),
+            _StatCard(label: 'الفواتير / الطلبات', value: '$ordersCount'),
+          ],
+        ),
+        const SizedBox(height: 16),
+        ElevatedButton.icon(
+          onPressed: _openCreateStudyDialog,
+          icon: const Icon(Icons.calculate_outlined),
+          label: const Text('إجراء وحفظ دراسة جديدة'),
+        ),
+        const SizedBox(height: 8),
+        ElevatedButton.icon(
+          onPressed: () => _openSubmitOrderSheet(),
+          icon: const Icon(Icons.receipt_long_outlined),
+          label: const Text('إرسال فاتورة شراء جديدة'),
+        ),
+        if (_guard.canManageUsers) ...[
+          const SizedBox(height: 16),
+          OutlinedButton.icon(
+            onPressed: _exportBackup,
+            icon: const Icon(Icons.upload_file),
+            label: const Text('تصدير نسخة احتياطية (SQLite)'),
+          ),
           const SizedBox(height: 8),
-          Row(
+          OutlinedButton.icon(
+            onPressed: _restoreBackup,
+            icon: const Icon(Icons.download),
+            label: const Text('استعادة نسخة احتياطية'),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildStoresTab() {
+    final roleStores = _guard.storesForCurrentRole().where((store) {
+      final matchesQuery = _storeQuery.isEmpty ||
+          store.name.toLowerCase().contains(_storeQuery.toLowerCase()) ||
+          store.cityOrBranch.toLowerCase().contains(_storeQuery.toLowerCase());
+      final matchesStatus = _storeStatusFilter == 'all' ||
+          (_storeStatusFilter == 'active' && store.isActive) ||
+          (_storeStatusFilter == 'inactive' && !store.isActive);
+      return matchesQuery && matchesStatus;
+    }).toList();
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
+          child: Row(
             children: [
               Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: statusOptions.map((opt) {
-                      final isSelected = selectedStatus == opt.value;
-                      return Padding(
-                        padding: const EdgeInsets.only(left: 8),
-                        child: FilterChip(
-                          label: Text(opt.label),
-                          selected: isSelected,
-                          onSelected: (_) => onStatusSelected(opt.value),
-                        ),
-                      );
-                    }).toList(),
+                child: TextField(
+                  controller: _storeSearchController,
+                  decoration: const InputDecoration(
+                    hintText: 'بحث باسم المتجر أو الفرع...',
+                    prefixIcon: Icon(Icons.search),
+                    border: OutlineInputBorder(),
                   ),
+                  onChanged: (v) => setState(() => _storeQuery = v.trim()),
                 ),
               ),
               const SizedBox(width: 8),
-              OutlinedButton.icon(
-                onPressed: onExportExcel,
-                icon: const Icon(Icons.table_view, size: 18),
-                label: const Text('Excel'),
-              ),
+              if (_guard.canCreateStore)
+                ElevatedButton.icon(
+                  onPressed: () => _openStoreFormDialog(),
+                  icon: const Icon(Icons.add),
+                  label: const Text('إضافة متجر'),
+                ),
             ],
           ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildKpiBar(AppWorkspaceController c) {
-    final activeUsersCount = c.users.where((u) => u.isActive).length;
-    final activeStoresCount = c.stores.where((s) => s.isActive).length;
-    final pendingOrdersCount =
-        c.orders.where((o) => o.status == OrderStatus.pending).length;
-
-    return Padding(
-      padding: const EdgeInsets.all(12),
-      child: Row(
-        children: [
-          _kpiCard(
-            title: 'المستخدمون النشطون',
-            value: '$activeUsersCount / ${c.users.length}',
-            accentColor: SamEnergyTheme.primaryGreen,
-            icon: Icons.people_alt_rounded,
-          ),
-          const SizedBox(width: 8),
-          _kpiCard(
-            title: 'المتاجر النشطة',
-            value: '$activeStoresCount / ${c.stores.length}',
-            accentColor: SamEnergyTheme.solarGold,
-            icon: Icons.storefront_rounded,
-          ),
-          const SizedBox(width: 8),
-          _kpiCard(
-            title: 'طلبات معلقة',
-            value: '$pendingOrdersCount',
-            accentColor: SamEnergyTheme.emeraldAccent,
-            icon: Icons.receipt_long_rounded,
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _kpiCard({
-    required String title,
-    required String value,
-    required Color accentColor,
-    required IconData icon,
-  }) {
-    return Expanded(
-      child: Card(
-        child: Container(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(14),
-            border: Border(
-              right: BorderSide(color: accentColor, width: 4),
-            ),
-          ),
-          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
-          child: Column(
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Row(
             children: [
-              Icon(icon, color: accentColor, size: 22),
-              const SizedBox(height: 6),
-              Text(
-                value,
-                style: const TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.bold,
-                  color: SamEnergyTheme.darkNavy,
-                ),
+              ChoiceChip(
+                label: const Text('الكل'),
+                selected: _storeStatusFilter == 'all',
+                onSelected: (_) => setState(() => _storeStatusFilter = 'all'),
               ),
-              const SizedBox(height: 4),
-              Text(
-                title,
-                textAlign: TextAlign.center,
-                style: const TextStyle(fontSize: 11),
+              const SizedBox(width: 6),
+              ChoiceChip(
+                label: const Text('نشط'),
+                selected: _storeStatusFilter == 'active',
+                onSelected: (_) => setState(() => _storeStatusFilter = 'active'),
+              ),
+              const SizedBox(width: 6),
+              ChoiceChip(
+                label: const Text('موقوف'),
+                selected: _storeStatusFilter == 'inactive',
+                onSelected: (_) =>
+                    setState(() => _storeStatusFilter = 'inactive'),
               ),
             ],
           ),
         ),
-      ),
+        Expanded(
+          child: roleStores.isEmpty
+              ? const Center(child: Text('لا توجد متاجر مطابقة لصلاحياتك.'))
+              : ListView.builder(
+                  padding: const EdgeInsets.all(12),
+                  itemCount: roleStores.length,
+                  itemBuilder: (context, index) {
+                    final store = roleStores[index];
+                    final canEditStore =
+                        widget.controller.canManageStore(store.id);
+                    return Card(
+                      child: ListTile(
+                        title: Text(store.name),
+                        subtitle: Text(
+                          '${store.cityOrBranch} • المسؤول: ${store.managerName} • الطلبات: ${store.ordersCount}',
+                        ),
+                        onTap: () => _openStoreProducts(store),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            TextButton(
+                              onPressed: () => _openStoreProducts(store),
+                              child: const Text('المنتجات والأسعار'),
+                            ),
+                            if (canEditStore)
+                              IconButton(
+                                icon: const Icon(Icons.edit),
+                                tooltip: 'تعديل المتجر',
+                                onPressed: () =>
+                                    _openStoreFormDialog(store: store),
+                              ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ],
     );
   }
 
-  Widget _buildUsersTab(AppWorkspaceController c) {
-    final q = _userQuery.trim().toLowerCase();
-    final filteredUsers = c.users.where((user) {
-      final matchesStatus = switch (_userStatusFilter) {
-        'active' => user.isActive,
-        'inactive' => !user.isActive,
-        _ => true,
-      };
-      final matchesQuery = q.isEmpty ||
-          user.name.toLowerCase().contains(q) ||
-          user.phoneOrEmail.toLowerCase().contains(q) ||
-          user.role.toLowerCase().contains(q);
-      return matchesStatus && matchesQuery;
-    }).toList();
-
+  Widget _buildStudiesTab() {
+    final studies = widget.controller.studies;
     return Column(
       children: [
-        _buildSearchFilterAndExportBar(
-          searchController: _userSearchController,
-          searchHint: 'بحث باسم المستخدم أو الرقم أو الدور...',
-          query: _userQuery,
-          onQueryChanged: (val) => setState(() => _userQuery = val),
-          onClearQuery: () => setState(() => _userQuery = ''),
-          statusOptions: const [
-            (value: 'all', label: 'الكل'),
-            (value: 'active', label: 'نشط'),
-            (value: 'inactive', label: 'موقوف'),
-          ],
-          selectedStatus: _userStatusFilter,
-          onStatusSelected: (val) => setState(() => _userStatusFilter = val),
-          onExportExcel: () => _runExport(
-            () => c.exportFilteredUsersToExcel(filteredUsers),
+        Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text(
+                'دراسات المنظومات الشمسية',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+              ),
+              ElevatedButton.icon(
+                onPressed: _openCreateStudyDialog,
+                icon: const Icon(Icons.add),
+                label: const Text('دراسة جديدة'),
+              ),
+            ],
           ),
         ),
         Expanded(
-          child: filteredUsers.isEmpty
-              ? const Center(child: Text('لا توجد نتائج مطابقة للبحث أو الحالة.'))
+          child: studies.isEmpty
+              ? const Center(child: Text('لا توجد دراسات محفوظة بعد.'))
               : ListView.builder(
                   padding: const EdgeInsets.symmetric(horizontal: 12),
-                  itemCount: filteredUsers.length,
+                  itemCount: studies.length,
                   itemBuilder: (context, index) {
-                    final user = filteredUsers[index];
+                    final study = studies[index];
                     return Card(
                       child: ListTile(
-                        onTap: () => _openUserPermissionDialog(user),
-                        leading: CircleAvatar(
-                          backgroundColor: SamEnergyTheme.primaryGreen
-                              .withValues(alpha: 0.12),
-                          child: const Icon(
-                            Icons.person,
-                            color: SamEnergyTheme.primaryGreen,
-                          ),
-                        ),
-                        title: Text(
-                          user.name,
-                          style: const TextStyle(fontWeight: FontWeight.bold),
-                        ),
+                        title: Text(study.title),
                         subtitle: Text(
-                          'الدور: ${user.role} • ${user.isActive ? 'نشط' : 'موقوف'}\n'
-                          'الصلاحيات: ${user.permissions.isEmpty ? 'بدون صلاحيات' : user.permissions.join(', ')}',
+                          'النوع: ${study.studyType} • التقدير: ${study.estimatedTotal.toStringAsFixed(0)}',
                         ),
-                        isThreeLine: true,
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            IconButton(
-                              tooltip: 'تعديل الدور والصلاحيات',
-                              icon: const Icon(Icons.edit_attributes),
-                              onPressed: () => _openUserPermissionDialog(user),
-                            ),
-                            Switch(
-                              activeColor: SamEnergyTheme.primaryGreen,
-                              value: user.isActive,
-                              onChanged: (val) {
-                                final ok = c.setUserActive(user.id, val);
-                                if (!ok && mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(
-                                      content: Text(
-                                          'لا تملك صلاحية إدارة المستخدمين'),
-                                    ),
-                                  );
-                                }
-                              },
-                            ),
-                          ],
+                        trailing: TextButton.icon(
+                          onPressed: () => _openSubmitOrderSheet(study: study),
+                          icon: const Icon(Icons.receipt_long),
+                          label: const Text('إرسال فاتورة'),
                         ),
                       ),
                     );
@@ -416,84 +578,91 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     );
   }
 
-  Widget _buildStoresTab(AppWorkspaceController c) {
-    final q = _storeQuery.trim().toLowerCase();
-    final filteredStores = c.stores.where((store) {
-      final matchesStatus = switch (_storeStatusFilter) {
-        'active' => store.isActive,
-        'inactive' => !store.isActive,
-        _ => true,
-      };
-      final matchesQuery = q.isEmpty ||
-          store.name.toLowerCase().contains(q) ||
-          store.cityOrBranch.toLowerCase().contains(q) ||
-          store.managerName.toLowerCase().contains(q);
-      return matchesStatus && matchesQuery;
+  Widget _buildOrdersTab() {
+    final orders = widget.controller.orders.where((o) {
+      final q = _orderQuery.toLowerCase();
+      final matchQuery = q.isEmpty ||
+          o.id.toLowerCase().contains(q) ||
+          o.storeName.toLowerCase().contains(q) ||
+          o.requesterName.toLowerCase().contains(q);
+      final matchStatus =
+          _orderStatusFilter == 'all' || o.status.name == _orderStatusFilter;
+      return matchQuery && matchStatus;
     }).toList();
 
     return Column(
       children: [
-        _buildSearchFilterAndExportBar(
-          searchController: _storeSearchController,
-          searchHint: 'بحث باسم المتجر أو الفرع أو المسؤول...',
-          query: _storeQuery,
-          onQueryChanged: (val) => setState(() => _storeQuery = val),
-          onClearQuery: () => setState(() => _storeQuery = ''),
-          statusOptions: const [
-            (value: 'all', label: 'الكل'),
-            (value: 'active', label: 'نشط'),
-            (value: 'inactive', label: 'موقوف'),
-          ],
-          selectedStatus: _storeStatusFilter,
-          onStatusSelected: (val) => setState(() => _storeStatusFilter = val),
-          onExportExcel: () => _runExport(
-            () => c.exportFilteredStoresToExcel(filteredStores),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _orderSearchController,
+                  decoration: const InputDecoration(
+                    hintText: 'بحث برقم الفاتورة أو المتجر أو مقدم الطلب...',
+                    prefixIcon: Icon(Icons.search),
+                    border: OutlineInputBorder(),
+                  ),
+                  onChanged: (v) => setState(() => _orderQuery = v.trim()),
+                ),
+              ),
+              const SizedBox(width: 8),
+              ElevatedButton.icon(
+                onPressed: () => _openSubmitOrderSheet(),
+                icon: const Icon(Icons.add),
+                label: const Text('فاتورة شراء'),
+              ),
+            ],
+          ),
+        ),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Row(
+            children: [
+              ChoiceChip(
+                label: const Text('الكل'),
+                selected: _orderStatusFilter == 'all',
+                onSelected: (_) => setState(() => _orderStatusFilter = 'all'),
+              ),
+              ...OrderStatus.values.map(
+                (st) => Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: ChoiceChip(
+                    label: Text(_statusLabel(st)),
+                    selected: _orderStatusFilter == st.name,
+                    onSelected: (_) =>
+                        setState(() => _orderStatusFilter = st.name),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
         Expanded(
-          child: filteredStores.isEmpty
-              ? const Center(child: Text('لا توجد متاجر مطابقة للبحث أو الحالة.'))
+          child: orders.isEmpty
+              ? const Center(child: Text('لا توجد فواتير أو طلبات مطابقة.'))
               : ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 84),
-                  itemCount: filteredStores.length,
+                  padding: const EdgeInsets.all(12),
+                  itemCount: orders.length,
                   itemBuilder: (context, index) {
-                    final store = filteredStores[index];
+                    final order = orders[index];
                     return Card(
                       child: ListTile(
-                        onTap: () => _openStoreFormDialog(existingStore: store),
-                        leading: CircleAvatar(
-                          backgroundColor:
-                              SamEnergyTheme.solarGold.withValues(alpha: 0.16),
-                          child: const Icon(
-                            Icons.storefront,
-                            color: SamEnergyTheme.solarGold,
-                          ),
-                        ),
-                        title: Text(
-                          store.name,
-                          style: const TextStyle(fontWeight: FontWeight.bold),
-                        ),
+                        title: Text('${order.storeName} • ${order.id}'),
                         subtitle: Text(
-                          '${store.cityOrBranch} • المسؤول: ${store.managerName}\n'
-                          'الطلبات: ${store.ordersCount} • ${store.isActive ? 'نشط' : 'موقوف'}',
+                          'مقدم الطلب: ${order.requesterName} • الإجمالي: ${order.totalAmount.toStringAsFixed(0)} • الحالة: ${_statusLabel(order.status)}',
                         ),
-                        isThreeLine: true,
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            IconButton(
-                              tooltip: 'تعديل بيانات المتجر',
-                              icon: const Icon(Icons.edit),
-                              onPressed: () =>
-                                  _openStoreFormDialog(existingStore: store),
+                        onTap: () {
+                          showDialog(
+                            context: context,
+                            builder: (_) => OrderDetailsDialog(
+                              order: order,
+                              statusLabel: _statusLabel(order.status),
                             ),
-                            Switch(
-                              activeColor: SamEnergyTheme.primaryGreen,
-                              value: store.isActive,
-                              onChanged: (val) => c.setStoreActive(store.id, val),
-                            ),
-                          ],
-                        ),
+                          );
+                        },
                       ),
                     );
                   },
@@ -503,75 +672,91 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     );
   }
 
-  Widget _buildOrdersTab(AppWorkspaceController c) {
-    final q = _orderQuery.trim().toLowerCase();
-    final filteredOrders = c.orders.where((order) {
-      final matchesStatus =
-          _orderStatusFilter == 'all' || order.status.name == _orderStatusFilter;
-      final matchesQuery = q.isEmpty ||
-          order.id.toLowerCase().contains(q) ||
-          order.storeName.toLowerCase().contains(q) ||
-          order.requesterName.toLowerCase().contains(q) ||
-          (order.linkedStudyId?.toLowerCase().contains(q) ?? false);
-      return matchesStatus && matchesQuery;
+  Widget _buildUsersTab() {
+    if (!_guard.canManageUsers) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Text(
+            'عذراً، إدارة المستخدمين والصلاحيات مقتصرة على مدير النظام (Admin).',
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
+    }
+
+    final users = widget.controller.users.where((u) {
+      final q = _userQuery.toLowerCase();
+      final matchQuery = q.isEmpty ||
+          u.name.toLowerCase().contains(q) ||
+          u.phoneOrEmail.toLowerCase().contains(q) ||
+          u.role.toLowerCase().contains(q);
+      final matchStatus = _userStatusFilter == 'all' ||
+          (_userStatusFilter == 'active' && u.isActive) ||
+          (_userStatusFilter == 'inactive' && !u.isActive);
+      return matchQuery && matchStatus;
     }).toList();
 
     return Column(
       children: [
-        _buildSearchFilterAndExportBar(
-          searchController: _orderSearchController,
-          searchHint: 'بحث برقم الطلب أو المتجر أو الدراسة...',
-          query: _orderQuery,
-          onQueryChanged: (val) => setState(() => _orderQuery = val),
-          onClearQuery: () => setState(() => _orderQuery = ''),
-          statusOptions: [
-            (value: 'all', label: 'الكل'),
-            ...OrderStatus.values.map(
-              (s) => (value: s.name, label: _statusLabel(s)),
+        Padding(
+          padding: const EdgeInsets.all(12),
+          child: TextField(
+            controller: _userSearchController,
+            decoration: const InputDecoration(
+              hintText: 'بحث باسم المستخدم أو رقم الهاتف أو الدور...',
+              prefixIcon: Icon(Icons.search),
+              border: OutlineInputBorder(),
             ),
-          ],
-          selectedStatus: _orderStatusFilter,
-          onStatusSelected: (val) => setState(() => _orderStatusFilter = val),
-          onExportExcel: () => _runExport(
-            () => c.exportFilteredOrdersToExcel(filteredOrders, _statusLabel),
+            onChanged: (v) => setState(() => _userQuery = v.trim()),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Row(
+            children: [
+              ChoiceChip(
+                label: const Text('الكل'),
+                selected: _userStatusFilter == 'all',
+                onSelected: (_) => setState(() => _userStatusFilter = 'all'),
+              ),
+              const SizedBox(width: 6),
+              ChoiceChip(
+                label: const Text('نشط'),
+                selected: _userStatusFilter == 'active',
+                onSelected: (_) => setState(() => _userStatusFilter = 'active'),
+              ),
+              const SizedBox(width: 6),
+              ChoiceChip(
+                label: const Text('موقوف'),
+                selected: _userStatusFilter == 'inactive',
+                onSelected: (_) =>
+                    setState(() => _userStatusFilter = 'inactive'),
+              ),
+            ],
           ),
         ),
         Expanded(
-          child: filteredOrders.isEmpty
-              ? const Center(child: Text('لا توجد طلبات مطابقة للبحث أو الحالة.'))
-              : ListView.builder(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  itemCount: filteredOrders.length,
-                  itemBuilder: (context, index) {
-                    final order = filteredOrders[index];
-                    return Card(
-                      child: ListTile(
-                        title: Text(
-                          'طلب #${order.id} - ${order.storeName}',
-                          style: const TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                        subtitle: Text(
-                          'المقدّم: ${order.requesterName} • الإجمالي: ${order.totalAmount}'
-                          '${order.linkedStudyId != null ? ' • دراسة: ${order.linkedStudyId}' : ''}',
-                        ),
-                        trailing: DropdownButton<OrderStatus>(
-                          value: order.status,
-                          onChanged: (newStatus) {
-                            if (newStatus != null) {
-                              c.updateOrderStatus(order.id, newStatus);
-                            }
-                          },
-                          items: OrderStatus.values.map((status) {
-                            return DropdownMenuItem(
-                              value: status,
-                              child: Text(_statusLabel(status)),
-                            );
-                          }).toList(),
-                        ),
-                      ),
-                    );
-                  },
+          child: ListView.builder(
+            padding: const EdgeInsets.all(12),
+            itemCount: users.length,
+            itemBuilder: (context, index) {
+              final user = users[index];
+              return Card(
+                child: ListTile(
+                  title: Text(user.name),
+                  subtitle: Text(
+                    '${user.phoneOrEmail} • الدور: ${user.role}${user.storeId != null ? ' • متجر: ${user.storeId}' : ''}',
+                  ),
+                  trailing: IconButton(
+                    icon: const Icon(Icons.security),
+                    tooltip: 'تعديل الصلاحيات',
+                    onPressed: () => _openUserPermissionDialog(user),
+                  ),
                 ),
+              );
+            },
+          ),
         ),
       ],
     );
@@ -579,88 +764,102 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: widget.controller,
-      builder: (context, _) {
-        final c = widget.controller;
-        final tabs = [
-          _buildUsersTab(c),
-          _buildStoresTab(c),
-          _buildOrdersTab(c),
-        ];
+    final tabs = [
+      _buildOverviewTab(),
+      _buildStoresTab(),
+      _buildStudiesTab(),
+      _buildOrdersTab(),
+      _buildUsersTab(),
+    ];
 
-        return Directionality(
-          textDirection: TextDirection.rtl,
-          child: Scaffold(
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: AnimatedBuilder(
+        animation: widget.controller,
+        builder: (context, _) {
+          return Scaffold(
             appBar: AppBar(
-              title: const SamBrandLogo(
-                size: 36,
-                title: 'منصة إدارة سام',
-                subtitle: 'Sam Energy • لوحة التحكم',
-              ),
+              title: const Text('منصة إدارة سام - Sam Energy'),
               actions: [
-                IconButton(
-                  tooltip: 'تحديث البيانات',
-                  icon: const Icon(Icons.refresh),
-                  onPressed: c.isLoading ? null : c.loadFromDatabase,
-                ),
-                PopupMenuButton<String>(
-                  tooltip: 'خيارات قاعدة البيانات',
-                  onSelected: (value) {
-                    if (value == 'backup') {
-                      _handleExportBackup();
-                    } else if (value == 'restore') {
-                      _handleRestoreBackup();
-                    }
-                  },
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(
-                      value: 'backup',
-                      child: Text('تصدير نسخة احتياطية (.db)'),
-                    ),
-                    PopupMenuItem(
-                      value: 'restore',
-                      child: Text('استعادة نسخة احتياطية'),
-                    ),
-                  ],
-                ),
+                if (widget.controller.lastError != null)
+                  IconButton(
+                    icon: const Icon(Icons.error_outline, color: Colors.amber),
+                    tooltip: 'عرض آخر رسالة خطأ',
+                    onPressed: () => _showControllerErrorIfAny(),
+                  ),
               ],
             ),
-            body: Column(
-              children: [
-                if (c.isLoading) const LinearProgressIndicator(),
-                _buildKpiBar(c),
-                Expanded(child: tabs[_selectedIndex]),
-              ],
-            ),
-            floatingActionButton: _selectedIndex == 1
-                ? FloatingActionButton.extended(
-                    onPressed: () => _openStoreFormDialog(),
-                    icon: const Icon(Icons.add_business),
-                    label: const Text('إضافة متجر'),
-                  )
-                : null,
-            bottomNavigationBar: BottomNavigationBar(
-              currentIndex: _selectedIndex,
-              onTap: (index) => setState(() => _selectedIndex = index),
-              items: const [
-                BottomNavigationBarItem(
-                  icon: Icon(Icons.people),
-                  label: 'المستخدمون',
+            body: widget.controller.isLoading
+                ? const Center(child: CircularProgressIndicator())
+                : tabs[_selectedIndex],
+            bottomNavigationBar: NavigationBar(
+              selectedIndex: _selectedIndex,
+              onDestinationSelected: (idx) => setState(() => _selectedIndex = idx),
+              destinations: const [
+                NavigationDestination(
+                  icon: Icon(Icons.dashboard_outlined),
+                  label: 'الرئيسية',
                 ),
-                BottomNavigationBarItem(
-                  icon: Icon(Icons.storefront),
+                NavigationDestination(
+                  icon: Icon(Icons.storefront_outlined),
                   label: 'المتاجر',
                 ),
-                BottomNavigationBarItem(
-                  icon: Icon(Icons.receipt_long),
-                  label: 'الطلبات',
+                NavigationDestination(
+                  icon: Icon(Icons.solar_power_outlined),
+                  label: 'الدراسات',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.receipt_long_outlined),
+                  label: 'الفواتير',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.admin_panel_settings_outlined),
+                  label: 'الصلاحيات',
                 ),
               ],
             ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _StatCard extends StatelessWidget {
+  final String label;
+  final String value;
+
+  const _StatCard({
+    required this.label,
+    required this.value,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 110,
+      child: Card(
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            children: [
+              Text(
+                value,
+                style: const TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                label,
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 12),
+              ),
+            ],
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 }
