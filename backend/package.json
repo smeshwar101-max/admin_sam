@@ -1,0 +1,12 @@
+{
+  "name": "sam-energy-backend",
+  "version": "1.0.0",
+  "description": "Backend API for Sam Energy (سام انرجي) workspace, roles, stores, products, studies, and orders",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.1"
+  }
+}
