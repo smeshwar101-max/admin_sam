@@ -253,6 +253,51 @@ class SqliteWorkspaceRepository implements WorkspaceRepository {
     );
   }
 
+  @override
+  Future<void> deleteStudy(String studyId) async {
+    final db = await _getDb();
+    await db.delete(
+      'studies',
+      where: 'id = ?',
+      whereArgs: [studyId],
+    );
+  }
+
+  @override
+  Future<void> syncAll(WorkspaceSnapshot snapshot) async {
+    final db = await _getDb();
+    await db.transaction((txn) async {
+      for (final user in snapshot.users) {
+        await txn.insert(
+          'users',
+          _userToRow(user),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+      for (final store in snapshot.stores) {
+        await txn.insert(
+          'stores',
+          _storeToRow(store),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+      for (final study in snapshot.studies) {
+        await txn.insert(
+          'studies',
+          _studyToRow(study),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+      for (final order in snapshot.orders) {
+        await txn.insert(
+          'orders',
+          _orderToRow(order),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+    });
+  }
+
   Map<String, Object?> _userToRow(AdminUserModel user) => {
         'id': user.id,
         'name': user.name,
