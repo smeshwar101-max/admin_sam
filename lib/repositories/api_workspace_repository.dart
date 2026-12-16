@@ -36,6 +36,22 @@ class ApiWorkspaceRepository implements WorkspaceRepository {
     return headers;
   }
 
+  String _friendlyHttpError(int statusCode, String rawBody) {
+    if (statusCode == 401) {
+      return 'انتهت صلاحية الجلسة أو رمز الدخول غير صالح (401).';
+    }
+    if (statusCode == 403) {
+      return 'عذراً، لا تملك الصلاحية المطلوبة لتنفيذ هذا الإجراء على الخادم (403).';
+    }
+    if (statusCode == 404) {
+      return 'العنصر أو المسار المطلوب غير موجود على الخادم (404).';
+    }
+    if (statusCode >= 500) {
+      return 'حدث خطأ داخلي في خادم النظام ($statusCode). يرجى المحاولة لاحقاً.';
+    }
+    return 'فشل الاتصال بالخادم ($statusCode): $rawBody';
+  }
+
   Future<dynamic> _request({
     required String method,
     required String path,
@@ -62,7 +78,7 @@ class ApiWorkspaceRepository implements WorkspaceRepository {
           request = await client.deleteUrl(uri);
           break;
         default:
-          throw UnsupportedError('HTTP method not supported: $method');
+          throw UnsupportedError('نوع الطلب غير مدعوم: $method');
       }
 
       _headers().forEach((key, value) {
@@ -80,13 +96,17 @@ class ApiWorkspaceRepository implements WorkspaceRepository {
 
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw HttpException(
-          'API request failed (${response.statusCode}): $responseBody',
+          _friendlyHttpError(response.statusCode, responseBody),
           uri: uri,
         );
       }
 
       if (responseBody.trim().isEmpty) return null;
       return jsonDecode(responseBody);
+    } on SocketException {
+      throw const SocketException(
+        'تعذر الوصول إلى الخادم. تحقق من اتصال الإنترنت أو عنوان الخادم.',
+      );
     } finally {
       client.close(force: true);
     }
@@ -100,12 +120,16 @@ class ApiWorkspaceRepository implements WorkspaceRepository {
     return AdminUserModel(
       id: (json['id'] ?? '').toString(),
       name: (json['name'] ?? json['full_name'] ?? '').toString(),
-      phoneOrEmail:
-          (json['phoneOrEmail'] ?? json['phone_or_email'] ?? json['phone'] ?? json['email'] ?? '')
-              .toString(),
+      phoneOrEmail: (json['phoneOrEmail'] ??
+              json['phone_or_email'] ??
+              json['phone'] ??
+              json['email'] ??
+              '')
+          .toString(),
       role: (json['role'] ?? 'user').toString(),
       isActive: (json['isActive'] ?? json['is_active'] ?? true) == true,
       permissions: permissions,
+      storeId: (json['storeId'] ?? json['store_id'])?.toString(),
     );
   }
 
@@ -116,6 +140,7 @@ class ApiWorkspaceRepository implements WorkspaceRepository {
         'role': user.role,
         'is_active': user.isActive,
         'permissions': user.permissions,
+        'store_id': user.storeId,
       };
 
   @override
