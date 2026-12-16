@@ -16,8 +16,9 @@ subprojects {
 tasks.register("clean", Delete) {
     delete rootProject.buildDir
 }
-subprojects { subproject ->
-    subproject.afterEvaluate {
+
+gradle.projectsEvaluated {
+    subprojects { subproject ->
         if (subproject.hasProperty("android")) {
             subproject.android {
                 compileSdk 37
@@ -28,3 +29,4 @@ subprojects { subproject ->
         }
     }
 }
+
