@@ -5,26 +5,67 @@ import '../models/store_model.dart';
 
 class SamCalculatorBridge {
   final AppWorkspaceController controller;
+  String? lastBridgeError;
 
-  const SamCalculatorBridge({required this.controller});
+  SamCalculatorBridge({required this.controller});
 
   bool canUseCalculator() {
     final user = controller.currentAdmin;
-    if (user == null || !user.isActive) return false;
-    return user.role == 'admin' ||
-        user.hasPermission('create_study') ||
-        user.hasPermission('calc_home') ||
-        user.hasPermission('calc_factory') ||
-        user.hasPermission('calc_pump');
+    if (user == null) {
+      lastBridgeError = 'يجب تسجيل الدخول بحساب فعّال لاستخدام الحاسبة.';
+      return false;
+    }
+    if (!user.isActive) {
+      lastBridgeError = 'حسابك موقوف حالياً ولا يمكنك إجراء دراسات.';
+      return false;
+    }
+    final allowed = user.canCreateStudy();
+    if (!allowed) {
+      lastBridgeError = 'عذراً، لا تملك صلاحية عمل أو حفظ الدراسات.';
+      return false;
+    }
+    lastBridgeError = null;
+    return true;
   }
 
   bool canSubmitOrder() {
     final user = controller.currentAdmin;
-    if (user == null || !user.isActive) return false;
-    return user.role == 'admin' ||
-        user.hasPermission('submit_order') ||
-        user.hasPermission('create_invoice') ||
-        user.hasPermission('manage_orders');
+    if (user == null) {
+      lastBridgeError = 'يجب تسجيل الدخول لإرسال فاتورة الشراء.';
+      return false;
+    }
+    if (!user.isActive) {
+      lastBridgeError = 'حسابك موقوف حالياً ولا يمكنك إرسال فواتير الشراء.';
+      return false;
+    }
+    final allowed = user.canSubmitInvoiceOrder();
+    if (!allowed) {
+      lastBridgeError = 'عذراً، لا تملك صلاحية إرسال فاتورة الشراء.';
+      return false;
+    }
+    lastBridgeError = null;
+    return true;
+  }
+
+  bool canManageStoreCatalog(String storeId) {
+    final user = controller.currentAdmin;
+    if (user == null || !user.isActive) {
+      lastBridgeError = 'عذراً، لا تملك صلاحية إدارة المنتجات أو الأسعار.';
+      return false;
+    }
+    if (user.role == 'user') {
+      lastBridgeError =
+          'عذراً، دور المستخدم يتيح الاطلاع على المتاجر وإرسال الفواتير فقط دون تعديل الأسعار أو المنتجات.';
+      return false;
+    }
+    final allowed = user.canManageStoreProducts(storeId);
+    if (!allowed) {
+      lastBridgeError =
+          'عذراً، يمكنك إدارة منتجات وأسعار متجرك المخصص فقط ولا يحق لك الوصول لمتاجر أخرى.';
+      return false;
+    }
+    lastBridgeError = null;
+    return true;
   }
 
   ProjectStudyModel? recordStudyFromCalculator({
@@ -43,7 +84,11 @@ class SamCalculatorBridge {
       notes: summaryNotes.trim(),
       createdAt: DateTime.now(),
     );
-    controller.addOrUpdateStudy(study);
+    final saved = controller.addOrUpdateStudy(study);
+    if (!saved) {
+      lastBridgeError = controller.lastError ?? 'تعذر حفظ الدراسة.';
+      return null;
+    }
     return study;
   }
 
@@ -54,6 +99,11 @@ class SamCalculatorBridge {
     String? linkedStudyId,
   }) {
     if (!canSubmitOrder()) return null;
+
+    if (!store.isActive) {
+      lastBridgeError = 'هذا المتجر موقوف حالياً ولا يستقبل طلبات جديدة.';
+      return null;
+    }
 
     if (linkedStudyId != null && linkedStudyId.isNotEmpty) {
       final duplicate = controller.findPendingOrderForStudyAndStore(
@@ -81,7 +131,11 @@ class SamCalculatorBridge {
       status: OrderStatus.pending,
       createdAt: DateTime.now(),
     );
-    controller.createOrder(order);
+    final created = controller.createOrder(order);
+    if (!created) {
+      lastBridgeError = controller.lastError ?? 'تعذر إرسال فاتورة الشراء.';
+      return null;
+    }
     return order;
   }
 }
