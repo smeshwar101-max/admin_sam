@@ -14,7 +14,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Java
+      - name: Verify Android build configuration
+        run: |
+          echo "=== Repository root files ==="
+          ls -la
+          echo "=== android/app files ==="
+          ls -la android/app
+          echo "=== android/app/build.gradle ==="
+          cat android/app/build.gradle
+
+      - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: "temurin"
@@ -24,6 +33,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: "stable"
+          cache: true
 
       - name: Install dependencies
         run: flutter pub get
@@ -39,3 +49,4 @@ jobs:
         with:
           name: sam-energy-admin-apk
           path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
