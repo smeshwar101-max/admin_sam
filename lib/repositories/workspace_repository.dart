@@ -23,4 +23,7 @@ abstract class WorkspaceRepository {
   Future<void> saveStore(StoreModel store);
   Future<void> saveOrder(OrderModel order);
   Future<void> saveStudy(ProjectStudyModel study);
+
+  Future<void> deleteStudy(String studyId) async {}
+  Future<void> syncAll(WorkspaceSnapshot snapshot) async {}
 }
