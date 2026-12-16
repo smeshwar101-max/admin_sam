@@ -78,9 +78,7 @@ class _SubmitOrderFromStudySheetState
           content: Text(
             'يوجد بالفعل طلب قيد الانتظار رقم #${pendingOrder.id} '
             'لنفس الدراسة (${widget.study.title}) لدى ${pendingOrder.storeName} '
-            'بقيمة ${pendingOrder.totalAmount.toStringAsFixed(0)}.
-
-'
+            'بقيمة ${pendingOrder.totalAmount.toStringAsFixed(0)}.\n\n'
             'هل تريد رفع طلب جديد إضافي رغم وجود الطلب المعلّق؟',
           ),
           actions: [
