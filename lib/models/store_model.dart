@@ -32,4 +32,24 @@ class StoreModel {
       ordersCount: ordersCount ?? this.ordersCount,
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'city_or_branch': cityOrBranch,
+        'manager_name': managerName,
+        'is_active': isActive,
+        'orders_count': ordersCount,
+      };
+
+  factory StoreModel.fromJson(Map<String, dynamic> json) {
+    return StoreModel(
+      id: (json['id'] as String?) ?? '',
+      name: (json['name'] as String?) ?? '',
+      cityOrBranch: (json['city_or_branch'] as String?) ?? '',
+      managerName: (json['manager_name'] as String?) ?? '',
+      isActive: (json['is_active'] as bool?) ?? true,
+      ordersCount: (json['orders_count'] as int?) ?? 0,
+    );
+  }
 }
