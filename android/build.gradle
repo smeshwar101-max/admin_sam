@@ -16,3 +16,15 @@ subprojects {
 tasks.register("clean", Delete) {
     delete rootProject.buildDir
 }
+subprojects { subproject ->
+    subproject.afterEvaluate {
+        if (subproject.hasProperty("android")) {
+            subproject.android {
+                compileSdk 37
+                if (ndkVersion != null) {
+                    ndkVersion = "28.2.13676358"
+                }
+            }
+        }
+    }
+}
