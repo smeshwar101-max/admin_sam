@@ -8,6 +8,7 @@ class SubmitOrderFromStudySheet extends StatefulWidget {
   final List<StoreModel> availableStores;
   final List<OrderModel> existingOrders;
   final String requesterName;
+  final bool canSubmitOrder;
 
   const SubmitOrderFromStudySheet({
     super.key,
@@ -15,6 +16,7 @@ class SubmitOrderFromStudySheet extends StatefulWidget {
     required this.availableStores,
     required this.existingOrders,
     required this.requesterName,
+    this.canSubmitOrder = true,
   });
 
   @override
@@ -98,6 +100,15 @@ class _SubmitOrderFromStudySheetState
   }
 
   Future<void> _submitOrder() async {
+    if (!widget.canSubmitOrder) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('عذراً، لا تملك صلاحية إرسال فاتورة الشراء.'),
+        ),
+      );
+      return;
+    }
+
     if (!_formKey.currentState!.validate()) return;
     if (_selectedStoreId == null) return;
 
@@ -148,7 +159,7 @@ class _SubmitOrderFromStudySheetState
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  'رفع طلب من الدراسة: ${widget.study.title}',
+                  'رفع فاتورة من الدراسة: ${widget.study.title}',
                   style: Theme.of(context).textTheme.titleMedium?.copyWith(
                         fontWeight: FontWeight.bold,
                       ),
@@ -159,11 +170,19 @@ class _SubmitOrderFromStudySheetState
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 const SizedBox(height: 14),
+                if (!widget.canSubmitOrder)
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 10),
+                    child: Text(
+                      'عذراً، لا تملك صلاحية إرسال فاتورة الشراء.',
+                      style: TextStyle(color: Colors.red),
+                    ),
+                  ),
                 if (_activeStores.isEmpty)
                   const Padding(
                     padding: EdgeInsets.symmetric(vertical: 12),
                     child: Text(
-                      'لا توجد متاجر نشطة متاحة حالياً لرفع الطلب.',
+                      'لا توجد متاجر نشطة متاحة حالياً لرفع الفاتورة.',
                       style: TextStyle(color: Colors.red),
                     ),
                   )
@@ -212,7 +231,7 @@ class _SubmitOrderFromStudySheetState
                   keyboardType:
                       const TextInputType.numberWithOptions(decimal: true),
                   decoration: const InputDecoration(
-                    labelText: 'قيمة الطلب التقديرية',
+                    labelText: 'قيمة الفاتورة التقديرية',
                     border: OutlineInputBorder(),
                   ),
                   validator: (val) {
@@ -228,15 +247,17 @@ class _SubmitOrderFromStudySheetState
                   controller: _notesController,
                   maxLines: 2,
                   decoration: const InputDecoration(
-                    labelText: 'ملاحظات الطلب أو الأصناف (اختياري)',
+                    labelText: 'ملاحظات الفاتورة أو الأصناف (اختياري)',
                     border: OutlineInputBorder(),
                   ),
                 ),
                 const SizedBox(height: 16),
                 ElevatedButton.icon(
-                  onPressed: _activeStores.isEmpty ? null : _submitOrder,
+                  onPressed: (_activeStores.isEmpty || !widget.canSubmitOrder)
+                      ? null
+                      : _submitOrder,
                   icon: const Icon(Icons.send),
-                  label: const Text('تأكيد ورفع الطلب للمتجر'),
+                  label: const Text('تأكيد وإرسال الفاتورة للمتجر'),
                 ),
               ],
             ),
