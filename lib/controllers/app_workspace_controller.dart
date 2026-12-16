@@ -48,6 +48,18 @@ class AppWorkspaceController extends ChangeNotifier {
   List<StoreModel> get activeStores =>
       _stores.where((store) => store.isActive).toList();
 
+  List<StoreModel> get visibleStores {
+    final admin = _currentAdmin;
+    if (admin == null || !admin.isActive) return const [];
+    if (admin.role == 'store') {
+      return _stores.where((store) => store.id == admin.storeId).toList();
+    }
+    return List<StoreModel>.from(_stores);
+  }
+
+  List<StoreModel> get visibleActiveStores =>
+      visibleStores.where((store) => store.isActive).toList();
+
   List<OrderModel> ordersForStudy(String studyId) =>
       _orders.where((order) => order.linkedStudyId == studyId).toList();
 
@@ -67,8 +79,25 @@ class AppWorkspaceController extends ChangeNotifier {
 
   bool canManageUsers() {
     final admin = _currentAdmin;
-    if (admin == null) return false;
+    if (admin == null || !admin.isActive) return false;
     return admin.hasPermission('manage_users');
+  }
+
+  bool canCreateStore() {
+    final admin = _currentAdmin;
+    if (admin == null || !admin.isActive) return false;
+    return admin.role == 'admin' || admin.hasPermission('create_store');
+  }
+
+  bool canManageStore(String storeId) {
+    final admin = _currentAdmin;
+    if (admin == null || !admin.isActive) return false;
+    return admin.canManageStoreProducts(storeId);
+  }
+
+  void clearError() {
+    _lastError = null;
+    notifyListeners();
   }
 
   void setCurrentAdmin(AdminUserModel? admin) {
@@ -99,7 +128,7 @@ class AppWorkspaceController extends ChangeNotifier {
         ..clear()
         ..addAll(snapshot.studies);
     } catch (e) {
-      _lastError = e.toString();
+      _lastError = 'تعذر تحميل بيانات النظام: $e';
     } finally {
       _isLoading = false;
       notifyListeners();
@@ -128,7 +157,7 @@ class AppWorkspaceController extends ChangeNotifier {
       await repo.restoreFromBackupFile(backupFilePath);
       await loadFromDatabase();
     } catch (e) {
-      _lastError = e.toString();
+      _lastError = 'تعذر استعادة النسخة الاحتياطية: $e';
       _isLoading = false;
       notifyListeners();
       rethrow;
@@ -140,15 +169,23 @@ class AppWorkspaceController extends ChangeNotifier {
       _lastError = null;
       await task();
     } catch (e) {
-      _lastError = e.toString();
+      _lastError = 'تعذر حفظ التغيير في قاعدة البيانات أو الخادم: $e';
       notifyListeners();
     }
   }
 
   bool setUserActive(String userId, bool isActive) {
-    if (!canManageUsers()) return false;
+    if (!canManageUsers()) {
+      _lastError = 'عذراً، لا تملك صلاحية تفعيل أو إيقاف حسابات المستخدمين.';
+      notifyListeners();
+      return false;
+    }
     final index = _users.indexWhere((u) => u.id == userId);
-    if (index == -1) return false;
+    if (index == -1) {
+      _lastError = 'المستخدم المطلوب غير موجود.';
+      notifyListeners();
+      return false;
+    }
 
     final updated = _users[index].copyWith(isActive: isActive);
     _users[index] = updated;
@@ -165,15 +202,25 @@ class AppWorkspaceController extends ChangeNotifier {
     required String role,
     required bool isActive,
     required List<String> permissions,
+    String? storeId,
   }) {
-    if (!canManageUsers()) return false;
+    if (!canManageUsers()) {
+      _lastError = 'عذراً، لا تملك صلاحية تعديل الأدوار والصلاحيات.';
+      notifyListeners();
+      return false;
+    }
     final index = _users.indexWhere((u) => u.id == userId);
-    if (index == -1) return false;
+    if (index == -1) {
+      _lastError = 'المستخدم المطلوب غير موجود.';
+      notifyListeners();
+      return false;
+    }
 
     final updated = _users[index].copyWith(
       role: role,
       isActive: isActive,
       permissions: List<String>.from(permissions),
+      storeId: storeId ?? _users[index].storeId,
     );
     _users[index] = updated;
     notifyListeners();
@@ -184,7 +231,20 @@ class AppWorkspaceController extends ChangeNotifier {
     return true;
   }
 
-  void addOrUpdateStore(StoreModel store) {
+  bool addOrUpdateStore(StoreModel store) {
+    final exists = _stores.any((s) => s.id == store.id);
+    if (!exists && !canCreateStore()) {
+      _lastError = 'عذراً، لا تملك صلاحية إضافة متجر جديد.';
+      notifyListeners();
+      return false;
+    }
+    if (exists && !canManageStore(store.id)) {
+      _lastError =
+          'عذراً، يمكنك التحكم بمنتجات وأسعار متجرك فقط ولا يحق لك تعديل متجر آخر.';
+      notifyListeners();
+      return false;
+    }
+
     final index = _stores.indexWhere((s) => s.id == store.id);
     if (index != -1) {
       _stores[index] = store;
@@ -196,11 +256,21 @@ class AppWorkspaceController extends ChangeNotifier {
     if (_repository != null) {
       _persistSafe(() => _repository!.saveStore(store));
     }
+    return true;
   }
 
-  void setStoreActive(String storeId, bool isActive) {
+  bool setStoreActive(String storeId, bool isActive) {
+    if (!canManageStore(storeId)) {
+      _lastError = 'عذراً، لا تملك صلاحية تغيير حالة هذا المتجر.';
+      notifyListeners();
+      return false;
+    }
     final index = _stores.indexWhere((s) => s.id == storeId);
-    if (index == -1) return;
+    if (index == -1) {
+      _lastError = 'المتجر المطلوب غير موجود.';
+      notifyListeners();
+      return false;
+    }
 
     final updated = _stores[index].copyWith(isActive: isActive);
     _stores[index] = updated;
@@ -209,9 +279,17 @@ class AppWorkspaceController extends ChangeNotifier {
     if (_repository != null) {
       _persistSafe(() => _repository!.saveStore(updated));
     }
+    return true;
   }
 
-  void addOrUpdateStudy(ProjectStudyModel study) {
+  bool addOrUpdateStudy(ProjectStudyModel study) {
+    final admin = _currentAdmin;
+    if (admin == null || !admin.isActive || !admin.canCreateStudy()) {
+      _lastError = 'عذراً، لا تملك صلاحية إنشاء أو حفظ الدراسات.';
+      notifyListeners();
+      return false;
+    }
+
     final index = _studies.indexWhere((s) => s.id == study.id);
     if (index != -1) {
       _studies[index] = study;
@@ -223,9 +301,17 @@ class AppWorkspaceController extends ChangeNotifier {
     if (_repository != null) {
       _persistSafe(() => _repository!.saveStudy(study));
     }
+    return true;
   }
 
-  void createOrder(OrderModel newOrder) {
+  bool createOrder(OrderModel newOrder) {
+    final admin = _currentAdmin;
+    if (admin == null || !admin.isActive || !admin.canSubmitInvoiceOrder()) {
+      _lastError = 'عذراً، لا تملك صلاحية إرسال فاتورة الشراء أو إنشاء الطلب.';
+      notifyListeners();
+      return false;
+    }
+
     _orders.insert(0, newOrder);
 
     StoreModel? updatedStore;
@@ -247,19 +333,42 @@ class AppWorkspaceController extends ChangeNotifier {
         }
       });
     }
+    return true;
   }
 
-  void updateOrderStatus(String orderId, OrderStatus newStatus) {
-    final index = _orders.indexWhere((o) => o.id == orderId);
-    if (index == -1) return;
+  bool updateOrderStatus(String orderId, OrderStatus newStatus) {
+    final admin = _currentAdmin;
+    if (admin == null || !admin.isActive) {
+      _lastError = 'عذراً، الحساب غير نشط.';
+      notifyListeners();
+      return false;
+    }
 
-    final updated = _orders[index].copyWith(status: newStatus);
-    _orders[index] = updated;
+    final orderIndex = _orders.indexWhere((o) => o.id == orderId);
+    if (orderIndex == -1) {
+      _lastError = 'الطلب المطلوب غير موجود.';
+      notifyListeners();
+      return false;
+    }
+
+    final targetOrder = _orders[orderIndex];
+    final canUpdate = admin.role == 'admin' ||
+        admin.hasPermission('manage_orders') ||
+        admin.canManageStoreProducts(targetOrder.storeId);
+    if (!canUpdate) {
+      _lastError = 'عذراً، لا تملك صلاحية تحديث حالة هذا الطلب.';
+      notifyListeners();
+      return false;
+    }
+
+    final updated = targetOrder.copyWith(status: newStatus);
+    _orders[orderIndex] = updated;
     notifyListeners();
 
     if (_repository != null) {
       _persistSafe(() => _repository!.saveOrder(updated));
     }
+    return true;
   }
 
   Future<String> exportFilteredUsersToExcel(List<AdminUserModel> filteredUsers) {
