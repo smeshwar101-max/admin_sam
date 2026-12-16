@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace "com.example.admin_sam"
+    namespace "com.example.admin"
     compileSdk 37
     ndkVersion = "28.2.13676358"
 
@@ -19,7 +19,7 @@ android {
     }
 
     defaultConfig {
-        applicationId "com.example.admin_sam"
+        applicationId "com.example.admin"
         minSdk flutter.minSdkVersion
         targetSdk 37
         versionCode flutter.versionCode
