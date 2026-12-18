@@ -90,10 +90,22 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     final updatedUser = await showDialog<AdminUserModel>(
       context: context,
       barrierDismissible: false,
-      builder: (context) => UserPermissionDialog(user: user),
+      builder: (context) => UserPermissionDialog(
+        user: user,
+        actor: widget.controller.currentAdmin,
+        availableStores: widget.controller.stores.toList(),
+      ),
     );
 
     if (updatedUser != null && mounted) {
+      final actor = widget.controller.currentAdmin;
+      if (actor != null && !actor.canManageRole(updatedUser.role)) {
+        _showMessage(
+          'عذراً، إدارة أدوار super_admin وadmin مقتصرة على السوبر أدمن.',
+        );
+        return;
+      }
+
       final saved = widget.controller.updateUserPermissionsAndRole(
         userId: updatedUser.id,
         role: updatedUser.role,
