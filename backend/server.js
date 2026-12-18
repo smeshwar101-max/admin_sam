@@ -1,8 +1,10 @@
 const express = require('express');
+const crypto = require('crypto');
+
 const app = express();
 app.use(express.json());
 
-// In-memory store for quick local/staging verification; replace with pg Pool queries using schema.sql
+// Replace with PostgreSQL Pool queries using schema.sql in production
 const db = {
   users: [],
   stores: [],
@@ -11,21 +13,70 @@ const db = {
   orders: [],
 };
 
-// Lightweight auth/role extractor for development; replace with verified JWT middleware in production
-function attachActor(req, res, next) {
-  const role = (req.header('x-user-role') || 'user').toLowerCase();
-  const storeId = req.header('x-store-id') || null;
-  const userId = req.header('x-user-id') || 'actor_unknown';
-  const isActive = (req.header('x-user-active') || 'true').toLowerCase() !== 'false';
+const JWT_SECRET = process.env.JWT_SECRET || 'dev_secret_change_me_in_prod';
+const ALLOW_DEV_HEADERS = process.env.ALLOW_DEV_HEADERS === 'true';
 
-  if (!isActive) {
-    return res.status(403).json({
-      error: 'الحساب موقوف حالياً ولا يسمح بتنفيذ الطلب.',
-    });
+// Minimal HS256 JWT verification (use 'jsonwebtoken' package in production if preferred)
+function verifyJwt(token) {
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, sigB64] = parts;
+  const expectedSig = crypto
+    .createHmac('sha256', JWT_SECRET)
+    .update(`${headerB64}.${payloadB64}`)
+    .digest('base64url');
+  if (sigB64 !== expectedSig) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+    if (payload.exp && Date.now() >= payload.exp * 1000) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+function attachActor(req, res, next) {
+  const authHeader = req.header('authorization') || '';
+  if (authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    const payload = verifyJwt(token);
+    if (!payload) {
+      return res.status(401).json({ error: 'رمز الدخول (JWT) غير صالح أو منتهي الصلاحية.' });
+    }
+    if (payload.isActive === false) {
+      return res.status(403).json({ error: 'الحساب موقوف حالياً ولا يسمح بتنفيذ الطلب.' });
+    }
+    req.actor = {
+      id: payload.sub || payload.id || 'actor_unknown',
+      role: String(payload.role || 'user').toLowerCase(),
+      storeId: payload.storeId || null,
+      isActive: true,
+    };
+    return next();
   }
 
-  req.actor = { id: userId, role, storeId, isActive };
-  next();
+  // Fallback for local testing ONLY when explicitly enabled
+  if (ALLOW_DEV_HEADERS) {
+    const role = (req.header('x-user-role') || 'user').toLowerCase();
+    const storeId = req.header('x-store-id') || null;
+    const userId = req.header('x-user-id') || 'actor_dev';
+    const isActive = (req.header('x-user-active') || 'true').toLowerCase() !== 'false';
+    if (!isActive) {
+      return res.status(403).json({ error: 'الحساب موقوف حالياً ولا يسمح بتنفيذ الطلب.' });
+    }
+    req.actor = { id: userId, role, storeId, isActive };
+    return next();
+  }
+
+  return res.status(401).json({ error: 'يجب تسجيل الدخول وتمرير رمز Bearer JWT.' });
+}
+
+function isSuperAdmin(actor) {
+  return actor.role === 'super_admin';
+}
+
+function isAdminOrAbove(actor) {
+  return actor.role === 'super_admin' || actor.role === 'admin';
 }
 
 app.use('/api', attachActor);
@@ -35,11 +86,9 @@ app.get('/api/workspace/bootstrap', (req, res) => {
   const { role, storeId } = req.actor;
 
   const visibleStores =
-    role === 'store'
-      ? db.stores.filter((s) => s.id === storeId)
-      : db.stores;
+    role === 'store' ? db.stores.filter((s) => s.id === storeId) : db.stores;
 
-  const visibleUsers = role === 'admin' ? db.users : [];
+  const visibleUsers = isAdminOrAbove(req.actor) ? db.users : [];
 
   res.json({
     users: visibleUsers,
@@ -49,15 +98,32 @@ app.get('/api/workspace/bootstrap', (req, res) => {
   });
 });
 
-// 2) Upsert user & permissions (Admin only)
+// 2) Upsert user & permissions
+// - super_admin: can create/update any role including super_admin & admin
+// - admin: can manage supervisor, store, user only (cannot create/modify super_admin or admin)
 app.post('/api/admin/users/upsert', (req, res) => {
-  if (req.actor.role !== 'admin') {
+  if (!isAdminOrAbove(req.actor)) {
     return res.status(403).json({
-      error: 'عذراً، إدارة المستخدمين والصلاحيات مقتصرة على الأدمن فقط.',
+      error: 'عذراً، إدارة المستخدمين والصلاحيات مقتصرة على الأدمن والسوبر أدمن فقط.',
     });
   }
 
-  const user = req.body;
+  const user = req.body || {};
+  const targetRole = String(user.role || 'user').toLowerCase();
+  const existing = db.users.find((u) => u.id === user.id);
+
+  if (!isSuperAdmin(req.actor)) {
+    if (
+      targetRole === 'super_admin' ||
+      targetRole === 'admin' ||
+      (existing && (existing.role === 'super_admin' || existing.role === 'admin'))
+    ) {
+      return res.status(403).json({
+        error: 'عذراً، إنشاء أو تعديل حسابات super_admin أو admin مقتصر على السوبر أدمن فقط.',
+      });
+    }
+  }
+
   const idx = db.users.findIndex((u) => u.id === user.id);
   if (idx >= 0) db.users[idx] = user;
   else db.users.push(user);
@@ -65,22 +131,22 @@ app.post('/api/admin/users/upsert', (req, res) => {
   res.json({ ok: true, user });
 });
 
-// 3) Create/update store (Admin can create/edit any; Store can update own store only; User forbidden)
+// 3) Create/update store
 app.post('/api/stores', (req, res) => {
   const { role, storeId } = req.actor;
-  const store = req.body;
+  const store = req.body || {};
   const exists = db.stores.some((s) => s.id === store.id);
 
-  if (role === 'user') {
+  if (role === 'user' || role === 'supervisor') {
     return res.status(403).json({
-      error: 'عذراً، دور المستخدم يتيح الاطلاع على المتاجر فقط دون إضافة أو تعديل.',
+      error: 'عذراً، هذا الدور يتيح الاطلاع على المتاجر فقط دون إضافة أو تعديل.',
     });
   }
 
   if (role === 'store') {
     if (!exists || store.id !== storeId) {
       return res.status(403).json({
-        error: 'عذراً، يمكنك تعديل بيانات متجرك الخاص فقط ولا يحق لك إضافة متاجر أخرى أو الوصول لمتجر غيرك.',
+        error: 'عذراً، يمكنك تعديل بيانات متجرك الخاص فقط.',
       });
     }
   }
@@ -92,7 +158,7 @@ app.post('/api/stores', (req, res) => {
   res.json({ ok: true, store });
 });
 
-// 4) Store products & prices management (Admin all stores; Store own storeId only; User forbidden)
+// 4) Store products & prices management
 app.get('/api/stores/:storeId/products', (req, res) => {
   const { role, storeId } = req.actor;
   const targetStoreId = req.params.storeId;
@@ -111,19 +177,19 @@ app.post('/api/stores/:storeId/products', (req, res) => {
   const { role, storeId } = req.actor;
   const targetStoreId = req.params.storeId;
 
-  if (role === 'user') {
+  if (role === 'user' || role === 'supervisor') {
     return res.status(403).json({
-      error: 'عذراً، لا يملك المستخدم صلاحية إضافة أو تعديل المنتجات أو الأسعار.',
+      error: 'عذراً، لا يملك هذا الدور صلاحية إضافة أو تعديل المنتجات أو الأسعار.',
     });
   }
 
   if (role === 'store' && targetStoreId !== storeId) {
     return res.status(403).json({
-      error: 'عذراً، يمكنك إضافة وتعديل منتجات وأسعار متجرك فقط.',
+      error: 'عذراً، يمكنك تعديل منتجات متجرك المخصص فقط.',
     });
   }
 
-  const product = { ...req.body, store_id: targetStoreId };
+  const product = { ...(req.body || {}), store_id: targetStoreId };
   const idx = db.products.findIndex((p) => p.id === product.id);
   if (idx >= 0) db.products[idx] = product;
   else db.products.push(product);
@@ -131,74 +197,7 @@ app.post('/api/stores/:storeId/products', (req, res) => {
   res.json({ ok: true, product });
 });
 
-app.delete('/api/stores/:storeId/products/:productId', (req, res) => {
-  const { role, storeId } = req.actor;
-  const { storeId: targetStoreId, productId } = req.params;
-
-  if (role === 'user') {
-    return res.status(403).json({
-      error: 'عذراً، لا يملك المستخدم صلاحية حذف المنتجات.',
-    });
-  }
-
-  if (role === 'store' && targetStoreId !== storeId) {
-    return res.status(403).json({
-      error: 'عذراً، يمكنك حذف منتجات متجرك المخصص فقط.',
-    });
-  }
-
-  db.products = db.products.filter(
-    (p) => !(p.store_id === targetStoreId && p.id === productId)
-  );
-  res.json({ ok: true });
-});
-
-// 5) Save study (Admin & User allowed)
-app.post('/api/studies', (req, res) => {
-  if (!['admin', 'user', 'store', 'supervisor'].includes(req.actor.role)) {
-    return res.status(403).json({ error: 'صلاحية غير مسموحة.' });
-  }
-  const study = req.body;
-  const idx = db.studies.findIndex((s) => s.id === study.id);
-  if (idx >= 0) db.studies[idx] = study;
-  else db.studies.unshift(study);
-  res.json({ ok: true, study });
-});
-
-// 6) Delete study
-app.delete('/api/studies/:id', (req, res) => {
-  db.studies = db.studies.filter((s) => s.id !== req.params.id);
-  res.json({ ok: true });
-});
-
-// 7) Create/update invoice order (Admin & User allowed)
-app.post('/api/orders', (req, res) => {
-  const order = req.body;
-  const idx = db.orders.findIndex((o) => o.id === order.id);
-  if (idx >= 0) db.orders[idx] = order;
-  else db.orders.unshift(order);
-  res.json({ ok: true, order });
-});
-
-// 8) Bulk sync
-app.post('/api/workspace/sync', (req, res) => {
-  const { users, stores, orders, studies } = req.body || {};
-  if (req.actor.role === 'admin' && Array.isArray(users)) {
-    db.users = users;
-  }
-  if (Array.isArray(stores)) {
-    db.stores = stores;
-  }
-  if (Array.isArray(orders)) {
-    db.orders = orders;
-  }
-  if (Array.isArray(studies)) {
-    db.studies = studies;
-  }
-  res.json({ ok: true });
-});
-
-const PORT = process.env.PORT || 3000;
+const PORT = process.env.PORT || 4000;
 app.listen(PORT, () => {
-  console.log(`Sam Energy Backend API running on port ${PORT}`);
+  console.log(`Sam Energy API listening on port ${PORT}`);
 });
