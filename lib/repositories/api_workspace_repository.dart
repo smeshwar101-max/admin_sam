@@ -143,6 +143,32 @@ class ApiWorkspaceRepository implements WorkspaceRepository {
         'store_id': user.storeId,
       };
 
+  Future<AdminUserModel> loginWithCredentials({
+    required String phoneOrEmail,
+    required String password,
+  }) async {
+    final data = await _request(
+      method: 'POST',
+      path: '/api/auth/login',
+      body: {
+        'phone_or_email': phoneOrEmail.trim(),
+        'password': password,
+      },
+    );
+    if (data is! Map<String, dynamic>) {
+      throw const FormatException('استجابة تسجيل الدخول غير صالحة.');
+    }
+    final token = (data['token'] ?? data['accessToken'] ?? '').toString().trim();
+    if (token.isNotEmpty) {
+      authToken = token;
+    }
+    final rawUser = data['user'];
+    if (rawUser is Map<String, dynamic>) {
+      return _userFromJson(rawUser);
+    }
+    throw const FormatException('بيانات المستخدم مفقودة في استجابة تسجيل الدخول.');
+  }
+
   @override
   Future<WorkspaceSnapshot> loadAll() async {
     final data = await _request(method: 'GET', path: '/api/workspace/bootstrap');
