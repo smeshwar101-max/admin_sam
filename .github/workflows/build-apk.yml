@@ -34,6 +34,20 @@ jobs:
       - name: Generate launcher icons
         run: dart run flutter_launcher_icons
 
+      - name: Ensure Android NDK 28.2.13676358 in app/build.gradle
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path("android/app/build.gradle")
+          text = p.read_text(encoding="utf-8")
+          if re.search(r'ndkVersion\s*[= ]', text):
+              text = re.sub(r'ndkVersion\s*=\s*["\'][^"\']+["\']', 'ndkVersion = "28.2.13676358"', text)
+              text = re.sub(r'ndkVersion\s+["\'][^"\']+["\']', 'ndkVersion "28.2.13676358"', text)
+          else:
+              text = re.sub(r'(android\s*\{)', r'\1\n    ndkVersion = "28.2.13676358"', text, count=1)
+          p.write_text(text, encoding="utf-8")
+          PY
       - name: Build release APK
         run: flutter build apk --release
 
