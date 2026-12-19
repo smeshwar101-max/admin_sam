@@ -8,7 +8,7 @@ import 'theme/sam_energy_theme.dart';
 // عدّل هذا الرابط إلى رابط الخادم الفعلي (HTTPS)
 const String kApiBaseUrl = String.fromEnvironment(
   'API_BASE_URL',
-  defaultValue: 'https://your-api-domain.com',
+  defaultValue: 'https://api.samenergy.example.com',
 );
 
 void main() {
