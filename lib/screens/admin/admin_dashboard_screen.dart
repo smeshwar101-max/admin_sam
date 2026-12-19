@@ -13,10 +13,12 @@ import 'widgets/user_permission_dialog.dart';
 
 class AdminDashboardScreen extends StatefulWidget {
   final AppWorkspaceController controller;
+  final VoidCallback? onLogout;
 
   const AdminDashboardScreen({
     super.key,
     required this.controller,
+    this.onLogout,
   });
 
   @override
@@ -851,6 +853,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                     icon: const Icon(Icons.error_outline, color: Colors.amber),
                     tooltip: 'عرض آخر رسالة خطأ',
                     onPressed: () => _showControllerErrorIfAny(),
+                  ),
+                if (widget.onLogout != null)
+                  IconButton(
+                    icon: const Icon(Icons.logout),
+                    tooltip: 'تسجيل الخروج',
+                    onPressed: widget.onLogout,
                   ),
               ],
             ),
