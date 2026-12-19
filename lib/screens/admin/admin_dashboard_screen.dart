@@ -257,20 +257,14 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                         );
 
                         try {
-                          // AppWorkspaceController لا يعرّف saveUser؛ نستخدم updateUserPermissionsAndRole
-                          // لتحديث أو تسجيل بيانات الحساب المتاحة في الكنترولر دون كسر البناء.
-                          final saved =
-                              widget.controller.updateUserPermissionsAndRole(
-                            userId: newUser.id,
-                            role: newUser.role,
-                            isActive: newUser.isActive,
-                            permissions: newUser.permissions,
-                            storeId: newUser.storeId,
+                          final saved = await widget.controller.createUser(
+                            user: newUser,
+                            password: passwordCtrl.text,
                           );
                           if (!saved) {
                             throw StateError(
                               widget.controller.lastError ??
-                                  'تعذّر حفظ المستخدم في الكنترولر.',
+                                  'تعذّر حفظ المستخدم الجديد في الخادم.',
                             );
                           }
                           if (ctx.mounted) Navigator.pop(ctx);
