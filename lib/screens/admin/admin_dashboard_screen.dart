@@ -124,6 +124,172 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     }
   }
 
+  Future<void> _openCreateUserDialog() async {
+    if (!widget.controller.canManageUsers()) {
+      _showMessage('عذراً، إنشاء المستخدمين مقتصر على مدير النظام.');
+      return;
+    }
+
+    final formKey = GlobalKey<FormState>();
+    final nameCtrl = TextEditingController();
+    final phoneOrEmailCtrl = TextEditingController();
+    final passwordCtrl = TextEditingController();
+
+    String selectedRole = 'store_staff';
+    String? selectedStoreId = widget.controller.stores.isNotEmpty
+        ? widget.controller.stores.first.id
+        : null;
+    bool isSaving = false;
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: StatefulBuilder(
+          builder: (ctx, setModalState) => AlertDialog(
+            title: const Text('إضافة مستخدم جديد'),
+            content: SingleChildScrollView(
+              child: Form(
+                key: formKey,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextFormField(
+                      controller: nameCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'الاسم الكامل',
+                        border: OutlineInputBorder(),
+                      ),
+                      validator: (v) =>
+                          (v == null || v.trim().isEmpty) ? 'مطلوب' : null,
+                    ),
+                    const SizedBox(height: 10),
+                    TextFormField(
+                      controller: phoneOrEmailCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'البريد الإلكتروني أو رقم الهاتف',
+                        border: OutlineInputBorder(),
+                      ),
+                      validator: (v) =>
+                          (v == null || v.trim().isEmpty) ? 'مطلوب' : null,
+                    ),
+                    const SizedBox(height: 10),
+                    TextFormField(
+                      controller: passwordCtrl,
+                      obscureText: true,
+                      decoration: const InputDecoration(
+                        labelText: 'كلمة المرور',
+                        border: OutlineInputBorder(),
+                      ),
+                      validator: (v) => (v == null || v.length < 6)
+                          ? '6 أحرف على الأقل'
+                          : null,
+                    ),
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<String>(
+                      value: selectedRole,
+                      decoration: const InputDecoration(
+                        labelText: 'الدور',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: const [
+                        DropdownMenuItem(
+                          value: 'supervisor',
+                          child: Text('مشرف (Supervisor)'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'store_staff',
+                          child: Text('موظف متجر (Store Staff)'),
+                        ),
+                      ],
+                      onChanged: isSaving
+                          ? null
+                          : (val) => setModalState(
+                                () => selectedRole = val ?? 'store_staff',
+                              ),
+                    ),
+                    if (widget.controller.stores.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      DropdownButtonFormField<String>(
+                        value: selectedStoreId,
+                        decoration: const InputDecoration(
+                          labelText: 'المتجر المرتبط',
+                          border: OutlineInputBorder(),
+                        ),
+                        items: widget.controller.stores
+                            .map(
+                              (s) => DropdownMenuItem<String>(
+                                value: s.id,
+                                child: Text(s.name),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: isSaving
+                            ? null
+                            : (val) => setModalState(() => selectedStoreId = val),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: isSaving ? null : () => Navigator.pop(ctx),
+                child: const Text('إلغاء'),
+              ),
+              ElevatedButton(
+                onPressed: isSaving
+                    ? null
+                    : () async {
+                        if (!formKey.currentState!.validate()) return;
+                        setModalState(() => isSaving = true);
+
+                        final newUser = AdminUserModel(
+                          id: 'usr_${DateTime.now().millisecondsSinceEpoch}',
+                          name: nameCtrl.text.trim(),
+                          phoneOrEmail: phoneOrEmailCtrl.text.trim(),
+                          role: selectedRole,
+                          isActive: true,
+                          permissions: const [],
+                          storeId: selectedStoreId,
+                        );
+
+                        try {
+                          // إذا أضفت دالة إنشاء/حفظ مستخدم في controller يمكنك استدعاءها هنا
+                          // وتمرير passwordCtrl.text إلى ApiWorkspaceRepository.createUserAccount.
+                          await widget.controller.saveUser(newUser);
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          if (mounted) {
+                            _showMessage('تم إنشاء حساب ${newUser.name}.');
+                          }
+                        } catch (e) {
+                          setModalState(() => isSaving = false);
+                          if (mounted) {
+                            _showMessage('تعذّر إنشاء الحساب: $e');
+                          }
+                        }
+                      },
+                child: isSaving
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('حفظ'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    nameCtrl.dispose();
+    phoneOrEmailCtrl.dispose();
+    passwordCtrl.dispose();
+  }
+
   Future<void> _openStoreFormDialog({StoreModel? store}) async {
     final isEditing = store != null;
     if (!isEditing && !widget.controller.canCreateStore()) {
@@ -865,6 +1031,14 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             body: widget.controller.isLoading
                 ? const Center(child: CircularProgressIndicator())
                 : tabs[_selectedIndex],
+            floatingActionButton:
+                (_selectedIndex == 4 && widget.controller.canManageUsers())
+                    ? FloatingActionButton.extended(
+                        onPressed: _openCreateUserDialog,
+                        icon: const Icon(Icons.person_add),
+                        label: const Text('إضافة مستخدم'),
+                      )
+                    : null,
             bottomNavigationBar: NavigationBar(
               selectedIndex: _selectedIndex,
               onDestinationSelected: (idx) => setState(() => _selectedIndex = idx),
