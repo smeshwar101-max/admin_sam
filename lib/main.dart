@@ -1,61 +1,70 @@
 import 'package:flutter/material.dart';
 import 'controllers/app_workspace_controller.dart';
-import 'models/admin_user_model.dart';
-import 'models/store_model.dart';
-import 'repositories/sqlite_workspace_repository.dart';
-import 'repositories/workspace_repository.dart';
+import 'repositories/api_workspace_repository.dart';
 import 'screens/admin/admin_dashboard_screen.dart';
+import 'screens/admin_login_screen.dart';
 import 'theme/sam_energy_theme.dart';
 
-Future<void> main() async {
+// عدّل هذا الرابط إلى رابط الخادم الفعلي (HTTPS)
+const String kApiBaseUrl = String.fromEnvironment(
+  'API_BASE_URL',
+  defaultValue: 'https://your-api-domain.com',
+);
+
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  runApp(const SamAdminApp());
+}
 
-  final sqliteRepo = SqliteWorkspaceRepository();
-  final initialAdmin = AdminUserModel(
-    id: 'u_admin',
-    name: 'مدير النظام - سام انرجي',
-    phoneOrEmail: '770000000',
-    role: 'admin',
-    isActive: true,
-    permissions: const [
-      'manage_users',
-      'manage_stores',
-      'manage_orders',
-      'create_study',
-      'submit_order',
-    ],
-  );
+class SamAdminApp extends StatefulWidget {
+  const SamAdminApp({super.key});
 
-  await sqliteRepo.seedIfEmpty(
-    WorkspaceSnapshot(
-      users: [initialAdmin],
-      stores: [
-        StoreModel(
-          id: 's_1',
-          name: 'متجر سام انرجي الرئيسي',
-          cityOrBranch: 'صنعاء - شارع تعز',
-          managerName: 'سالم قاسم',
-          isActive: true,
-          ordersCount: 0,
-        ),
-      ],
-      studies: const [],
-      orders: const [],
-    ),
-  );
+  @override
+  State<SamAdminApp> createState() => _SamAdminAppState();
+}
 
-  final workspaceController = AppWorkspaceController(
-    repository: sqliteRepo,
-    currentAdmin: initialAdmin,
-  );
-  await workspaceController.loadFromDatabase();
+class _SamAdminAppState extends State<SamAdminApp> {
+  late final ApiWorkspaceRepository _apiRepository;
+  late final AppWorkspaceController _controller;
 
-  runApp(
-    MaterialApp(
-      title: 'منصة إدارة سام - Sam Energy',
+  @override
+  void initState() {
+    super.initState();
+    _apiRepository = ApiWorkspaceRepository(baseUrl: kApiBaseUrl);
+    _controller = AppWorkspaceController(repository: _apiRepository);
+  }
+
+  void _handleLogout() {
+    _apiRepository.authToken = null;
+    _controller.setCurrentAdmin(null);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Sam Energy Admin',
       debugShowCheckedModeBanner: false,
       theme: SamEnergyTheme.lightTheme,
-      home: AdminDashboardScreen(controller: workspaceController),
-    ),
-  );
+      home: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, _) {
+          final isAuthenticated = _controller.currentAdmin != null &&
+              (_apiRepository.authToken?.isNotEmpty ?? false);
+
+          if (!isAuthenticated) {
+            return AdminLoginScreen(
+              controller: _controller,
+              apiRepository: _apiRepository,
+              onLoginSuccess: () => setState(() {}),
+            );
+          }
+
+          return AdminDashboardScreen(
+            controller: _controller,
+            onLogout: _handleLogout,
+          );
+        },
+      ),
+    );
+  }
 }
