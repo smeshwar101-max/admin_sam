@@ -16,7 +16,38 @@ const db = {
 const JWT_SECRET = process.env.JWT_SECRET || 'dev_secret_change_me_in_prod';
 const ALLOW_DEV_HEADERS = process.env.ALLOW_DEV_HEADERS === 'true';
 
-// Minimal HS256 JWT verification (use 'jsonwebtoken' package in production if preferred)
+// Password hashing & verification using Node built-in scrypt (no external bcrypt required)
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `scrypt:${salt}:${derived}`;
+}
+
+function verifyPassword(password, storedHash) {
+  if (!storedHash || typeof storedHash !== 'string') return false;
+  if (storedHash.startsWith('scrypt:')) {
+    const [, salt, keyHex] = storedHash.split(':');
+    if (!salt || !keyHex) return false;
+    const derived = crypto.scryptSync(password, salt, 64);
+    const keyBuf = Buffer.from(keyHex, 'hex');
+    if (derived.length !== keyBuf.length) return false;
+    return crypto.timingSafeEqual(derived, keyBuf);
+  }
+  return false;
+}
+
+// HS256 JWT signing & verification
+function signJwt(payload, expiresInSeconds = 60 * 60 * 24 * 7) {
+  const headerB64 = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const body = { ...payload, exp: Math.floor(Date.now() / 1000) + expiresInSeconds };
+  const payloadB64 = Buffer.from(JSON.stringify(body)).toString('base64url');
+  const sigB64 = crypto
+    .createHmac('sha256', JWT_SECRET)
+    .update(`${headerB64}.${payloadB64}`)
+    .digest('base64url');
+  return `${headerB64}.${payloadB64}.${sigB64}`;
+}
+
 function verifyJwt(token) {
   const parts = token.split('.');
   if (parts.length !== 3) return null;
@@ -35,6 +66,67 @@ function verifyJwt(token) {
   }
 }
 
+// Seed initial Super Admin ONLY when environment variables are provided
+if (process.env.SEED_SUPER_ADMIN_EMAIL && process.env.SEED_SUPER_ADMIN_PASSWORD) {
+  const email = process.env.SEED_SUPER_ADMIN_EMAIL.trim().toLowerCase();
+  if (!db.users.some((u) => (u.phone_or_email || '').toLowerCase() === email)) {
+    db.users.push({
+      id: 'usr_super_admin_01',
+      name: process.env.SEED_SUPER_ADMIN_NAME || 'Super Admin',
+      phone_or_email: email,
+      password_hash: hashPassword(process.env.SEED_SUPER_ADMIN_PASSWORD),
+      role: 'super_admin',
+      is_active: true,
+      permissions: [
+        'manage_users',
+        'manage_stores',
+        'create_store',
+        'manage_orders',
+        'manage_products',
+        'manage_own_products',
+        'edit_prices',
+        'create_study',
+        'submit_order',
+      ],
+      store_id: null,
+    });
+  }
+}
+
+// Public route: Login (does NOT require Bearer token)
+app.post('/api/auth/login', (req, res) => {
+  const { phone_or_email, password } = req.body || {};
+  const identifier = String(phone_or_email || '').trim().toLowerCase();
+  if (!identifier || !password) {
+    return res.status(400).json({ error: 'يرجى إدخال البريد/الهاتف وكلمة المرور.' });
+  }
+
+  const user = db.users.find(
+    (u) => String(u.phone_or_email || '').trim().toLowerCase() === identifier
+  );
+
+  if (!user || !verifyPassword(String(password), user.password_hash)) {
+    return res.status(401).json({ error: 'بيانات الدخول غير صحيحة.' });
+  }
+
+  if (user.is_active === false) {
+    return res.status(403).json({ error: 'الحساب موقوف حالياً ولا يسمح بتسجيل الدخول.' });
+  }
+
+  const token = signJwt({
+    sub: user.id,
+    role: user.role,
+    storeId: user.store_id || null,
+    isActive: true,
+  });
+
+  const safeUser = { ...user };
+  delete safeUser.password_hash;
+
+  return res.json({ token, user: safeUser });
+});
+
+// Auth middleware for all protected /api routes
 function attachActor(req, res, next) {
   const authHeader = req.header('authorization') || '';
   if (authHeader.startsWith('Bearer ')) {
@@ -55,7 +147,6 @@ function attachActor(req, res, next) {
     return next();
   }
 
-  // Fallback for local testing ONLY when explicitly enabled
   if (ALLOW_DEV_HEADERS) {
     const role = (req.header('x-user-role') || 'user').toLowerCase();
     const storeId = req.header('x-store-id') || null;
@@ -79,6 +170,12 @@ function isAdminOrAbove(actor) {
   return actor.role === 'super_admin' || actor.role === 'admin';
 }
 
+function sanitizeUser(u) {
+  const copy = { ...u };
+  delete copy.password_hash;
+  return copy;
+}
+
 app.use('/api', attachActor);
 
 // 1) Bootstrap workspace data filtered by role
@@ -88,19 +185,20 @@ app.get('/api/workspace/bootstrap', (req, res) => {
   const visibleStores =
     role === 'store' ? db.stores.filter((s) => s.id === storeId) : db.stores;
 
-  const visibleUsers = isAdminOrAbove(req.actor) ? db.users : [];
+  const visibleUsers = isAdminOrAbove(req.actor) ? db.users.map(sanitizeUser) : [];
+
+  const visibleOrders =
+    role === 'store' ? db.orders.filter((o) => o.store_id === storeId) : db.orders;
 
   res.json({
     users: visibleUsers,
     stores: visibleStores,
-    orders: db.orders,
+    orders: visibleOrders,
     studies: db.studies,
   });
 });
 
 // 2) Upsert user & permissions
-// - super_admin: can create/update any role including super_admin & admin
-// - admin: can manage supervisor, store, user only (cannot create/modify super_admin or admin)
 app.post('/api/admin/users/upsert', (req, res) => {
   if (!isAdminOrAbove(req.actor)) {
     return res.status(403).json({
@@ -108,9 +206,9 @@ app.post('/api/admin/users/upsert', (req, res) => {
     });
   }
 
-  const user = req.body || {};
-  const targetRole = String(user.role || 'user').toLowerCase();
-  const existing = db.users.find((u) => u.id === user.id);
+  const incoming = req.body || {};
+  const targetRole = String(incoming.role || 'user').toLowerCase();
+  const existing = db.users.find((u) => u.id === incoming.id);
 
   if (!isSuperAdmin(req.actor)) {
     if (
@@ -124,11 +222,20 @@ app.post('/api/admin/users/upsert', (req, res) => {
     }
   }
 
-  const idx = db.users.findIndex((u) => u.id === user.id);
-  if (idx >= 0) db.users[idx] = user;
-  else db.users.push(user);
+  const record = {
+    ...(existing || {}),
+    ...incoming,
+    password_hash: incoming.password
+      ? hashPassword(String(incoming.password))
+      : (existing ? existing.password_hash : ''),
+  };
+  delete record.password;
 
-  res.json({ ok: true, user });
+  const idx = db.users.findIndex((u) => u.id === record.id);
+  if (idx >= 0) db.users[idx] = record;
+  else db.users.push(record);
+
+  res.json({ ok: true, user: sanitizeUser(record) });
 });
 
 // 3) Create/update store
@@ -195,6 +302,89 @@ app.post('/api/stores/:storeId/products', (req, res) => {
   else db.products.push(product);
 
   res.json({ ok: true, product });
+});
+
+// 5) Orders (Invoices)
+app.get('/api/orders', (req, res) => {
+  const { role, storeId } = req.actor;
+  const visible =
+    role === 'store' ? db.orders.filter((o) => o.store_id === storeId) : db.orders;
+  res.json({ orders: visible });
+});
+
+app.post('/api/orders', (req, res) => {
+  const order = req.body || {};
+  const storeId = order.store_id || order.storeId;
+  if (!order.id || !storeId) {
+    return res.status(400).json({ error: 'بيانات الطلب غير مكتملة (id و store_id مطلوبان).' });
+  }
+
+  if (req.actor.role === 'store' && storeId !== req.actor.storeId) {
+    return res.status(403).json({ error: 'لا يمكنك تعديل طلبات متجر آخر.' });
+  }
+
+  const normalized = {
+    ...order,
+    store_id: storeId,
+    status: order.status || 'pending',
+    created_at: order.created_at || new Date().toISOString(),
+  };
+
+  const idx = db.orders.findIndex((o) => o.id === normalized.id);
+  if (idx >= 0) db.orders[idx] = normalized;
+  else db.orders.push(normalized);
+
+  res.json({ ok: true, order: normalized });
+});
+
+// 6) Studies
+app.get('/api/studies', (req, res) => {
+  res.json({ studies: db.studies });
+});
+
+app.post('/api/studies', (req, res) => {
+  const study = req.body || {};
+  if (!study.id) {
+    return res.status(400).json({ error: 'معرّف الدراسة (id) مطلوب.' });
+  }
+
+  const normalized = {
+    ...study,
+    created_by: study.created_by || req.actor.id,
+    created_at: study.created_at || new Date().toISOString(),
+  };
+
+  const idx = db.studies.findIndex((st) => st.id === normalized.id);
+  if (idx >= 0) db.studies[idx] = normalized;
+  else db.studies.push(normalized);
+
+  res.json({ ok: true, study: normalized });
+});
+
+app.delete('/api/studies/:studyId', (req, res) => {
+  const targetId = req.params.studyId;
+  const idx = db.studies.findIndex((st) => st.id === targetId);
+  if (idx < 0) {
+    return res.status(404).json({ error: 'الدراسة غير موجودة.' });
+  }
+  const existing = db.studies[idx];
+  if (!isAdminOrAbove(req.actor) && existing.created_by !== req.actor.id) {
+    return res.status(403).json({ error: 'لا تملك صلاحية حذف هذه الدراسة.' });
+  }
+  db.studies.splice(idx, 1);
+  res.json({ ok: true });
+});
+
+// 7) Full workspace sync (Admin/Super Admin only)
+app.post('/api/workspace/sync', (req, res) => {
+  if (!isAdminOrAbove(req.actor)) {
+    return res.status(403).json({ error: 'المزامنة الكاملة مقتصرة على الأدمن والسوبر أدمن.' });
+  }
+  const { stores, orders, studies } = req.body || {};
+  if (Array.isArray(stores)) db.stores = stores;
+  if (Array.isArray(orders)) db.orders = orders;
+  if (Array.isArray(studies)) db.studies = studies;
+  res.json({ ok: true });
 });
 
 const PORT = process.env.PORT || 4000;
