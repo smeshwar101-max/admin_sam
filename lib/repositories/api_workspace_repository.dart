@@ -169,6 +169,40 @@ class ApiWorkspaceRepository implements WorkspaceRepository {
     throw const FormatException('بيانات المستخدم مفقودة في استجابة تسجيل الدخول.');
   }
 
+  Future<void> createUserAccount({
+    required AdminUserModel user,
+    required String password,
+  }) async {
+    final payload = _userToJson(user)..['password'] = password;
+    await _request(
+      method: 'POST',
+      path: '/api/admin/users/upsert',
+      body: payload,
+    );
+  }
+
+  Future<void> createUser({
+    required String name,
+    required String email,
+    required String phone,
+    required String password,
+    required String role,
+    String? storeId,
+    List<String> permissions = const [],
+  }) async {
+    final contact = email.trim().isNotEmpty ? email.trim() : phone.trim();
+    final user = AdminUserModel(
+      id: 'usr_${DateTime.now().millisecondsSinceEpoch}',
+      name: name.trim(),
+      phoneOrEmail: contact,
+      role: role,
+      isActive: true,
+      permissions: permissions,
+      storeId: storeId,
+    );
+    await createUserAccount(user: user, password: password);
+  }
+
   @override
   Future<WorkspaceSnapshot> loadAll() async {
     final data = await _request(method: 'GET', path: '/api/workspace/bootstrap');
@@ -183,19 +217,19 @@ class ApiWorkspaceRepository implements WorkspaceRepository {
 
     return WorkspaceSnapshot(
       users: rawUsers
-          .whereType<Map<String, dynamic>>()
+          .whereType>()
           .map(_userFromJson)
           .toList(),
       stores: rawStores
-          .whereType<Map<String, dynamic>>()
+          .whereType>()
           .map(StoreModel.fromJson)
           .toList(),
       orders: rawOrders
-          .whereType<Map<String, dynamic>>()
+          .whereType>()
           .map(OrderModel.fromJson)
           .toList(),
       studies: rawStudies
-          .whereType<Map<String, dynamic>>()
+          .whereType>()
           .map(ProjectStudyModel.fromJson)
           .toList(),
     );
