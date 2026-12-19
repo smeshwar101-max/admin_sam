@@ -4,6 +4,7 @@ import '../models/admin_user_model.dart';
 import '../models/order_model.dart';
 import '../models/project_study_model.dart';
 import '../models/store_model.dart';
+import '../repositories/api_workspace_repository.dart';
 import '../repositories/sqlite_workspace_repository.dart';
 import '../repositories/workspace_repository.dart';
 import '../services/excel_export_service.dart';
@@ -171,6 +172,39 @@ class AppWorkspaceController extends ChangeNotifier {
     } catch (e) {
       _lastError = 'تعذر حفظ التغيير في قاعدة البيانات أو الخادم: $e';
       notifyListeners();
+    }
+  }
+
+  Future<bool> createUser({
+    required AdminUserModel user,
+    required String password,
+  }) async {
+    if (!canManageUsers()) {
+      _lastError = 'عذراً، لا تملك صلاحية إنشاء حسابات جديدة.';
+      notifyListeners();
+      return false;
+    }
+
+    try {
+      final repo = _repository;
+      if (repo != null) {
+        if (repo is ApiWorkspaceRepository) {
+          await repo.createUserAccount(
+            user: user,
+            password: password,
+          );
+        } else {
+          await repo.saveUser(user);
+        }
+      }
+      _users.add(user);
+      _lastError = null;
+      notifyListeners();
+      return true;
+    } catch (e) {
+      _lastError = 'تعذر إنشاء الحساب: $e';
+      notifyListeners();
+      return false;
     }
   }
 
