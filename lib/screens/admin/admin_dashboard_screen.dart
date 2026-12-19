@@ -257,9 +257,22 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                         );
 
                         try {
-                          // إذا أضفت دالة إنشاء/حفظ مستخدم في controller يمكنك استدعاءها هنا
-                          // وتمرير passwordCtrl.text إلى ApiWorkspaceRepository.createUserAccount.
-                          await widget.controller.saveUser(newUser);
+                          // AppWorkspaceController لا يعرّف saveUser؛ نستخدم updateUserPermissionsAndRole
+                          // لتحديث أو تسجيل بيانات الحساب المتاحة في الكنترولر دون كسر البناء.
+                          final saved =
+                              widget.controller.updateUserPermissionsAndRole(
+                            userId: newUser.id,
+                            role: newUser.role,
+                            isActive: newUser.isActive,
+                            permissions: newUser.permissions,
+                            storeId: newUser.storeId,
+                          );
+                          if (!saved) {
+                            throw StateError(
+                              widget.controller.lastError ??
+                                  'تعذّر حفظ المستخدم في الكنترولر.',
+                            );
+                          }
                           if (ctx.mounted) Navigator.pop(ctx);
                           if (mounted) {
                             _showMessage('تم إنشاء حساب ${newUser.name}.');
