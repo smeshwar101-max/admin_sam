@@ -11,6 +11,7 @@ import '../services/excel_export_service.dart';
 
 class AppWorkspaceController extends ChangeNotifier {
   final WorkspaceRepository? _repository;
+  final WorkspaceRepository? _localFallbackRepository;
   final List<AdminUserModel> _users;
   final List<StoreModel> _stores;
   final List<OrderModel> _orders;
@@ -22,12 +23,14 @@ class AppWorkspaceController extends ChangeNotifier {
 
   AppWorkspaceController({
     WorkspaceRepository? repository,
+    WorkspaceRepository? localFallbackRepository,
     List<AdminUserModel>? initialUsers,
     List<StoreModel>? initialStores,
     List<OrderModel>? initialOrders,
     List<ProjectStudyModel>? initialStudies,
     AdminUserModel? currentAdmin,
   })  : _repository = repository,
+        _localFallbackRepository = localFallbackRepository,
         _users = List<AdminUserModel>.from(initialUsers ?? const []),
         _stores = List<StoreModel>.from(initialStores ?? const []),
         _orders = List<OrderModel>.from(initialOrders ?? const []),
@@ -87,7 +90,9 @@ class AppWorkspaceController extends ChangeNotifier {
   bool canCreateStore() {
     final admin = _currentAdmin;
     if (admin == null || !admin.isActive) return false;
-    return admin.role == 'admin' || admin.hasPermission('create_store');
+    return admin.role == 'admin' ||
+        admin.role == 'super_admin' ||
+        admin.hasPermission('create_store');
   }
 
   bool canManageStore(String storeId) {
@@ -106,6 +111,16 @@ class AppWorkspaceController extends ChangeNotifier {
     notifyListeners();
   }
 
+  WorkspaceSnapshot _currentSnapshot() => WorkspaceSnapshot(
+        users: List<AdminUserModel>.from(_users),
+        stores: List<StoreModel>.from(_stores),
+        orders: List<OrderModel>.from(_orders),
+        studies: List<ProjectStudyModel>.from(_studies),
+      );
+
+  bool _isSnapshotEmpty(WorkspaceSnapshot s) =>
+      s.users.isEmpty && s.stores.isEmpty && s.orders.isEmpty && s.studies.isEmpty;
+
   Future<void> loadFromDatabase() async {
     final repo = _repository;
     if (repo == null) return;
@@ -116,6 +131,35 @@ class AppWorkspaceController extends ChangeNotifier {
 
     try {
       final snapshot = await repo.loadAll();
+
+      // Protect local data if server memory restarted and returned completely empty
+      if (repo is ApiWorkspaceRepository && _isSnapshotEmpty(snapshot)) {
+        final localRepo = _localFallbackRepository;
+        if (localRepo != null) {
+          final localSnap = await localRepo.loadAll();
+          if (!_isSnapshotEmpty(localSnap)) {
+            _users
+              ..clear()
+              ..addAll(localSnap.users);
+            _stores
+              ..clear()
+              ..addAll(localSnap.stores);
+            _orders
+              ..clear()
+              ..addAll(localSnap.orders);
+            _studies
+              ..clear()
+              ..addAll(localSnap.studies);
+
+            // Auto-push local workspace back to server after login/restart
+            try {
+              await repo.syncAll(localSnap);
+            } catch (_) {}
+            return;
+          }
+        }
+      }
+
       _users
         ..clear()
         ..addAll(snapshot.users);
@@ -128,6 +172,13 @@ class AppWorkspaceController extends ChangeNotifier {
       _studies
         ..clear()
         ..addAll(snapshot.studies);
+
+      final localRepo = _localFallbackRepository;
+      if (localRepo != null && repo is ApiWorkspaceRepository) {
+        try {
+          await localRepo.syncAll(snapshot);
+        } catch (_) {}
+      }
     } catch (e) {
       _lastError = 'تعذر تحميل بيانات النظام: $e';
     } finally {
@@ -136,32 +187,93 @@ class AppWorkspaceController extends ChangeNotifier {
     }
   }
 
-  Future<String> exportDatabaseBackup() async {
+  Future<void> syncWorkspaceToServer() async {
     final repo = _repository;
-    if (repo is! SqliteWorkspaceRepository) {
-      throw Exception('المستودع الحالي لا يدعم تصدير ملفات SQLite المحلية.');
-    }
-    return repo.exportBackupFile();
-  }
-
-  Future<void> restoreBackupAndReload(String backupFilePath) async {
-    final repo = _repository;
-    if (repo is! SqliteWorkspaceRepository) {
-      throw Exception('المستودع الحالي لا يدعم استعادة ملفات SQLite المحلية.');
-    }
+    if (repo == null) return;
 
     _isLoading = true;
     _lastError = null;
     notifyListeners();
 
     try {
-      await repo.restoreFromBackupFile(backupFilePath);
-      await loadFromDatabase();
+      final snap = _currentSnapshot();
+      if (repo is ApiWorkspaceRepository) {
+        await repo.syncAll(snap);
+        await repo.syncStores(snap.stores);
+      } else {
+        await repo.syncAll(snap);
+      }
+      final localRepo = _localFallbackRepository;
+      if (localRepo != null) {
+        try {
+          await localRepo.syncAll(snap);
+        } catch (_) {}
+      }
     } catch (e) {
-      _lastError = 'تعذر استعادة النسخة الاحتياطية: $e';
+      _lastError = 'تعذر مزامنة البيانات مع الخادم: $e';
+      rethrow;
+    } finally {
       _isLoading = false;
       notifyListeners();
+    }
+  }
+
+  Future<String> exportDatabaseBackup() async {
+    final repo = _repository;
+    if (repo is SqliteWorkspaceRepository) {
+      return repo.exportBackupFile();
+    }
+    final localRepo = _localFallbackRepository;
+    if (localRepo is SqliteWorkspaceRepository) {
+      return localRepo.exportBackupFile();
+    }
+    throw Exception('المستودع الحالي لا يدعم تصدير ملفات SQLite المحلية.');
+  }
+
+  Future<void> restoreBackupAndReload(String backupFilePath) async {
+    _isLoading = true;
+    _lastError = null;
+    notifyListeners();
+
+    try {
+      final repo = _repository;
+      if (repo is SqliteWorkspaceRepository) {
+        await repo.restoreFromBackupFile(backupFilePath);
+        await loadFromDatabase();
+        return;
+      }
+
+      final localRepo = _localFallbackRepository;
+      if (localRepo is SqliteWorkspaceRepository) {
+        await localRepo.restoreFromBackupFile(backupFilePath);
+        final restoredSnap = await localRepo.loadAll();
+
+        _users
+          ..clear()
+          ..addAll(restoredSnap.users);
+        _stores
+          ..clear()
+          ..addAll(restoredSnap.stores);
+        _orders
+          ..clear()
+          ..addAll(restoredSnap.orders);
+        _studies
+          ..clear()
+          ..addAll(restoredSnap.studies);
+
+        if (repo is ApiWorkspaceRepository) {
+          await repo.syncAll(restoredSnap);
+        }
+        return;
+      }
+
+      throw Exception('المستودع الحالي لا يدعم استعادة ملفات SQLite المحلية.');
+    } catch (e) {
+      _lastError = 'تعذر استعادة النسخة الاحتياطية: $e';
       rethrow;
+    } finally {
+      _isLoading = false;
+      notifyListeners();
     }
   }
 
@@ -200,6 +312,13 @@ class AppWorkspaceController extends ChangeNotifier {
       _users.add(user);
       _lastError = null;
       notifyListeners();
+
+      final localRepo = _localFallbackRepository;
+      if (localRepo != null) {
+        try {
+          await localRepo.saveUser(user);
+        } catch (_) {}
+      }
       return true;
     } catch (e) {
       _lastError = 'تعذر إنشاء الحساب: $e';
@@ -227,6 +346,9 @@ class AppWorkspaceController extends ChangeNotifier {
 
     if (_repository != null) {
       _persistSafe(() => _repository!.saveUser(updated));
+    }
+    if (_localFallbackRepository != null) {
+      _persistSafe(() => _localFallbackRepository!.saveUser(updated));
     }
     return true;
   }
@@ -262,6 +384,9 @@ class AppWorkspaceController extends ChangeNotifier {
     if (_repository != null) {
       _persistSafe(() => _repository!.saveUser(updated));
     }
+    if (_localFallbackRepository != null) {
+      _persistSafe(() => _localFallbackRepository!.saveUser(updated));
+    }
     return true;
   }
 
@@ -288,7 +413,15 @@ class AppWorkspaceController extends ChangeNotifier {
     notifyListeners();
 
     if (_repository != null) {
-      _persistSafe(() => _repository!.saveStore(store));
+      _persistSafe(() async {
+        await _repository!.saveStore(store);
+        if (_repository is ApiWorkspaceRepository) {
+          await _repository!.syncStores(List<StoreModel>.from(_stores));
+        }
+      });
+    }
+    if (_localFallbackRepository != null) {
+      _persistSafe(() => _localFallbackRepository!.saveStore(store));
     }
     return true;
   }
@@ -311,7 +444,15 @@ class AppWorkspaceController extends ChangeNotifier {
     notifyListeners();
 
     if (_repository != null) {
-      _persistSafe(() => _repository!.saveStore(updated));
+      _persistSafe(() async {
+        await _repository!.saveStore(updated);
+        if (_repository is ApiWorkspaceRepository) {
+          await _repository!.syncStores(List<StoreModel>.from(_stores));
+        }
+      });
+    }
+    if (_localFallbackRepository != null) {
+      _persistSafe(() => _localFallbackRepository!.saveStore(updated));
     }
     return true;
   }
@@ -334,6 +475,9 @@ class AppWorkspaceController extends ChangeNotifier {
 
     if (_repository != null) {
       _persistSafe(() => _repository!.saveStudy(study));
+    }
+    if (_localFallbackRepository != null) {
+      _persistSafe(() => _localFallbackRepository!.saveStudy(study));
     }
     return true;
   }
@@ -367,6 +511,14 @@ class AppWorkspaceController extends ChangeNotifier {
         }
       });
     }
+    if (_localFallbackRepository != null) {
+      _persistSafe(() async {
+        await _localFallbackRepository!.saveOrder(newOrder);
+        if (updatedStore != null) {
+          await _localFallbackRepository!.saveStore(updatedStore);
+        }
+      });
+    }
     return true;
   }
 
@@ -387,6 +539,7 @@ class AppWorkspaceController extends ChangeNotifier {
 
     final targetOrder = _orders[orderIndex];
     final canUpdate = admin.role == 'admin' ||
+        admin.role == 'super_admin' ||
         admin.hasPermission('manage_orders') ||
         admin.canManageStoreProducts(targetOrder.storeId);
     if (!canUpdate) {
@@ -401,6 +554,9 @@ class AppWorkspaceController extends ChangeNotifier {
 
     if (_repository != null) {
       _persistSafe(() => _repository!.saveOrder(updated));
+    }
+    if (_localFallbackRepository != null) {
+      _persistSafe(() => _localFallbackRepository!.saveOrder(updated));
     }
     return true;
   }
