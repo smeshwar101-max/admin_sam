@@ -66,6 +66,12 @@ function verifyJwt(token) {
   }
 }
 
+function sanitizeUser(u) {
+  const copy = { ...u };
+  delete copy.password_hash;
+  return copy;
+}
+
 // Seed initial Super Admin ONLY when environment variables are provided
 if (process.env.SEED_SUPER_ADMIN_EMAIL && process.env.SEED_SUPER_ADMIN_PASSWORD) {
   const email = process.env.SEED_SUPER_ADMIN_EMAIL.trim().toLowerCase();
@@ -93,6 +99,64 @@ if (process.env.SEED_SUPER_ADMIN_EMAIL && process.env.SEED_SUPER_ADMIN_PASSWORD)
   }
 }
 
+// Public route: Register customer account (does NOT require Bearer token; forces role = 'customer')
+app.post('/api/auth/register', (req, res) => {
+  const { name, phone, email, password } = req.body || {};
+  const cleanName = String(name || '').trim();
+  const cleanPhone = String(phone || '').trim();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const identifier = cleanEmail || cleanPhone.toLowerCase();
+
+  if (!cleanName || !identifier || !password || String(password).length < 4) {
+    return res.status(400).json({
+      error: 'يرجى إدخال الاسم الكامل والبريد أو الهاتف وكلمة مرور صالحة.',
+    });
+  }
+
+  const exists = db.users.some((u) => {
+    const uIdent = String(u.phone_or_email || '').trim().toLowerCase();
+    const uEmail = String(u.email || '').trim().toLowerCase();
+    const uPhone = String(u.phone || '').trim();
+    return (
+      uIdent === identifier ||
+      (cleanEmail && (uEmail === cleanEmail || uIdent === cleanEmail)) ||
+      (cleanPhone && (uPhone === cleanPhone || uIdent === cleanPhone.toLowerCase()))
+    );
+  });
+
+  if (exists) {
+    return res.status(409).json({ error: 'هذا الحساب مسجل مسبقاً.' });
+  }
+
+  const newUser = {
+    id: `usr_${crypto.randomBytes(6).toString('hex')}`,
+    name: cleanName,
+    phone: cleanPhone,
+    email: cleanEmail,
+    phone_or_email: identifier,
+    password_hash: hashPassword(String(password)),
+    role: 'customer',
+    is_active: true,
+    permissions: ['create_study', 'submit_order'],
+    store_id: null,
+    created_at: new Date().toISOString(),
+  };
+
+  db.users.push(newUser);
+
+  const token = signJwt({
+    sub: newUser.id,
+    role: newUser.role,
+    storeId: null,
+    isActive: true,
+  });
+
+  return res.status(201).json({
+    token,
+    user: sanitizeUser(newUser),
+  });
+});
+
 // Public route: Login (does NOT require Bearer token)
 app.post('/api/auth/login', (req, res) => {
   const { phone_or_email, password } = req.body || {};
@@ -101,9 +165,12 @@ app.post('/api/auth/login', (req, res) => {
     return res.status(400).json({ error: 'يرجى إدخال البريد/الهاتف وكلمة المرور.' });
   }
 
-  const user = db.users.find(
-    (u) => String(u.phone_or_email || '').trim().toLowerCase() === identifier
-  );
+  const user = db.users.find((u) => {
+    const uIdent = String(u.phone_or_email || '').trim().toLowerCase();
+    const uEmail = String(u.email || '').trim().toLowerCase();
+    const uPhone = String(u.phone || '').trim().toLowerCase();
+    return uIdent === identifier || uEmail === identifier || uPhone === identifier;
+  });
 
   if (!user || !verifyPassword(String(password), user.password_hash)) {
     return res.status(401).json({ error: 'بيانات الدخول غير صحيحة.' });
@@ -120,10 +187,7 @@ app.post('/api/auth/login', (req, res) => {
     isActive: true,
   });
 
-  const safeUser = { ...user };
-  delete safeUser.password_hash;
-
-  return res.json({ token, user: safeUser });
+  return res.json({ token, user: sanitizeUser(user) });
 });
 
 // Auth middleware for all protected /api routes
@@ -168,12 +232,6 @@ function isSuperAdmin(actor) {
 
 function isAdminOrAbove(actor) {
   return actor.role === 'super_admin' || actor.role === 'admin';
-}
-
-function sanitizeUser(u) {
-  const copy = { ...u };
-  delete copy.password_hash;
-  return copy;
 }
 
 app.use('/api', attachActor);
@@ -244,7 +302,7 @@ app.post('/api/stores', (req, res) => {
   const store = req.body || {};
   const exists = db.stores.some((s) => s.id === store.id);
 
-  if (role === 'user' || role === 'supervisor') {
+  if (role === 'user' || role === 'customer' || role === 'supervisor') {
     return res.status(403).json({
       error: 'عذراً، هذا الدور يتيح الاطلاع على المتاجر فقط دون إضافة أو تعديل.',
     });
@@ -284,7 +342,7 @@ app.post('/api/stores/:storeId/products', (req, res) => {
   const { role, storeId } = req.actor;
   const targetStoreId = req.params.storeId;
 
-  if (role === 'user' || role === 'supervisor') {
+  if (role === 'user' || role === 'customer' || role === 'supervisor') {
     return res.status(403).json({
       error: 'عذراً، لا يملك هذا الدور صلاحية إضافة أو تعديل المنتجات أو الأسعار.',
     });
