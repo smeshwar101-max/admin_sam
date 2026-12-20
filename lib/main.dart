@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'controllers/app_workspace_controller.dart';
 import 'repositories/api_workspace_repository.dart';
+import 'repositories/sqlite_workspace_repository.dart';
 import 'screens/admin/admin_dashboard_screen.dart';
 import 'screens/admin_login_screen.dart';
 import 'theme/sam_energy_theme.dart';
@@ -10,7 +11,6 @@ const String kApiBaseUrl = String.fromEnvironment(
   'API_BASE_URL',
   defaultValue: 'https://admin-sam.onrender.com',
 );
-
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -26,13 +26,18 @@ class SamAdminApp extends StatefulWidget {
 
 class _SamAdminAppState extends State<SamAdminApp> {
   late final ApiWorkspaceRepository _apiRepository;
+  late final SqliteWorkspaceRepository _localRepository;
   late final AppWorkspaceController _controller;
 
   @override
   void initState() {
     super.initState();
     _apiRepository = ApiWorkspaceRepository(baseUrl: kApiBaseUrl);
-    _controller = AppWorkspaceController(repository: _apiRepository);
+    _localRepository = SqliteWorkspaceRepository();
+    _controller = AppWorkspaceController(
+      repository: _apiRepository,
+      localFallbackRepository: _localRepository,
+    );
   }
 
   void _handleLogout() {
@@ -69,3 +74,4 @@ class _SamAdminAppState extends State<SamAdminApp> {
     );
   }
 }
+
