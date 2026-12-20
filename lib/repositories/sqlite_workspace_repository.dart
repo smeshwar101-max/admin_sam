@@ -298,6 +298,20 @@ class SqliteWorkspaceRepository implements WorkspaceRepository {
     });
   }
 
+  @override
+  Future<void> syncStores(List<StoreModel> stores) async {
+    final db = await _getDb();
+    await db.transaction((txn) async {
+      for (final store in stores) {
+        await txn.insert(
+          'stores',
+          _storeToRow(store),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+    });
+  }
+
   Map<String, Object?> _userToRow(AdminUserModel user) => {
         'id': user.id,
         'name': user.name,

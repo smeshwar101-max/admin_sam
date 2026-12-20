@@ -285,4 +285,15 @@ class ApiWorkspaceRepository implements WorkspaceRepository {
       },
     );
   }
+
+  @override
+  Future<void> syncStores(List<StoreModel> stores) async {
+    await _request(
+      method: 'POST',
+      path: '/api/workspace/sync',
+      body: {
+        'stores': stores.map((s) => s.toJson()).toList(),
+      },
+    );
+  }
 }

@@ -26,4 +26,5 @@ abstract class WorkspaceRepository {
 
   Future<void> deleteStudy(String studyId) async {}
   Future<void> syncAll(WorkspaceSnapshot snapshot) async {}
+  Future<void> syncStores(List<StoreModel> stores) async {}
 }
