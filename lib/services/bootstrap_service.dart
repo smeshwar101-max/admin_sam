@@ -1,6 +1,6 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
 
 class BootstrapResult {
   final int statusCode;
@@ -34,33 +34,34 @@ class BootstrapService {
     }
 
     final uri = Uri.parse('$baseUrl/api/workspace/bootstrap');
+    final client = HttpClient();
+    client.connectionTimeout = const Duration(seconds: 60);
+
     try {
-      final res = await http
-          .get(
-            uri,
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $cleanToken',
-            },
-          )
-          .timeout(const Duration(seconds: 60));
+      final request = await client.getUrl(uri).timeout(const Duration(seconds: 60));
+      request.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
+      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $cleanToken');
 
-      debugPrint('[BOOTSTRAP] statusCode: ${res.statusCode}');
+      final response = await request.close().timeout(const Duration(seconds: 60));
+      final body = await response.transform(utf8.decoder).join();
+      final statusCode = response.statusCode;
 
-      if (res.statusCode < 200 || res.statusCode >= 300) {
-        final preview = res.body.length > 250 ? res.body.substring(0, 250) : res.body;
+      debugPrint('[BOOTSTRAP] statusCode: $statusCode');
+
+      if (statusCode < 200 || statusCode >= 300) {
+        final preview = body.length > 250 ? body.substring(0, 250) : body;
         debugPrint('[BOOTSTRAP] errorBody: $preview');
         return BootstrapResult(
-          statusCode: res.statusCode,
-          errorMessage: 'فشل الجلب (${res.statusCode}): $preview',
+          statusCode: statusCode,
+          errorMessage: 'فشل الجلب ($statusCode): $preview',
         );
       }
 
-      final decoded = jsonDecode(res.body);
+      final decoded = jsonDecode(body);
       if (decoded is! Map<String, dynamic>) {
         const msg = 'شكل الاستجابة غير متوقع (ليس JSON Object).';
         debugPrint('[BOOTSTRAP] $msg');
-        return BootstrapResult(statusCode: res.statusCode, errorMessage: msg);
+        return BootstrapResult(statusCode: statusCode, errorMessage: msg);
       }
 
       final users = (decoded['users'] as List?) ?? const [];
@@ -73,7 +74,7 @@ class BootstrapService {
       );
 
       return BootstrapResult(
-        statusCode: res.statusCode,
+        statusCode: statusCode,
         users: users,
         stores: stores,
         orders: orders,
@@ -83,6 +84,9 @@ class BootstrapService {
       final msg = 'خطأ شبكة أو مهلة أثناء bootstrap: $e';
       debugPrint('[BOOTSTRAP] $msg');
       return BootstrapResult(statusCode: -1, errorMessage: msg);
+    } finally {
+      client.close(force: true);
     }
   }
 }
+
