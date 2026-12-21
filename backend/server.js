@@ -1,17 +1,25 @@
 const express = require('express');
 const crypto = require('crypto');
+const { Pool } = require('pg');
 
 const app = express();
-app.use(express.json());
+app.use(express.json({ limit: '2mb' }));
 
-// Replace with PostgreSQL Pool queries using schema.sql in production
-const db = {
-  users: [],
-  stores: [],
-  products: [],
-  studies: [],
-  orders: [],
-};
+const DATABASE_URL = process.env.DATABASE_URL;
+if (!DATABASE_URL) {
+  console.error('Missing DATABASE_URL environment variable.');
+  process.exit(1);
+}
+
+const isLocalDb =
+  DATABASE_URL.includes('localhost') ||
+  DATABASE_URL.includes('127.0.0.1') ||
+  DATABASE_URL.includes('sslmode=disable');
+
+const pool = new Pool({
+  connectionString: DATABASE_URL,
+  ssl: isLocalDb ? false : { rejectUnauthorized: false },
+});
 
 const JWT_SECRET = process.env.JWT_SECRET || 'dev_secret_change_me_in_prod';
 const ALLOW_DEV_HEADERS = process.env.ALLOW_DEV_HEADERS === 'true';
@@ -72,18 +80,159 @@ function sanitizeUser(u) {
   return copy;
 }
 
-// Seed initial Super Admin ONLY when environment variables are provided
-if (process.env.SEED_SUPER_ADMIN_EMAIL && process.env.SEED_SUPER_ADMIN_PASSWORD) {
-  const email = process.env.SEED_SUPER_ADMIN_EMAIL.trim().toLowerCase();
-  if (!db.users.some((u) => (u.phone_or_email || '').toLowerCase() === email)) {
-    db.users.push({
-      id: 'usr_super_admin_01',
-      name: process.env.SEED_SUPER_ADMIN_NAME || 'Super Admin',
-      phone_or_email: email,
-      password_hash: hashPassword(process.env.SEED_SUPER_ADMIN_PASSWORD),
-      role: 'super_admin',
-      is_active: true,
-      permissions: [
+function normalizePermissions(perms) {
+  if (Array.isArray(perms)) return perms.map(String);
+  if (typeof perms === 'string') {
+    try {
+      const parsed = JSON.parse(perms);
+      return Array.isArray(parsed) ? parsed.map(String) : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function mapUserRow(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    phone_or_email: row.phone_or_email,
+    password_hash: row.password_hash,
+    role: row.role,
+    is_active: Boolean(row.is_active),
+    permissions: normalizePermissions(row.permissions),
+    store_id: row.store_id || null,
+    updated_at: row.updated_at,
+  };
+}
+
+function mapStoreRow(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    city_or_branch: row.city_or_branch,
+    manager_name: row.manager_name,
+    is_active: Boolean(row.is_active),
+    orders_count: Number(row.orders_count || 0),
+    updated_at: row.updated_at,
+  };
+}
+
+function mapProductRow(row) {
+  return {
+    id: row.id,
+    store_id: row.store_id,
+    name: row.name,
+    category: row.category,
+    price: Number(row.price || 0),
+    stock: Number(row.stock || 0),
+    is_active: Boolean(row.is_active),
+    updated_at: row.updated_at,
+  };
+}
+
+function mapStudyRow(row) {
+  return {
+    id: row.id,
+    title: row.title,
+    study_type: row.study_type,
+    estimated_total: Number(row.estimated_total || 0),
+    notes: row.notes || '',
+    created_by: row.created_by || null,
+    created_at: row.created_at,
+  };
+}
+
+function mapOrderRow(row) {
+  return {
+    id: row.id,
+    store_id: row.store_id,
+    store_name: row.store_name,
+    requester_name: row.requester_name,
+    linked_study_id: row.linked_study_id || null,
+    total_amount: Number(row.total_amount || 0),
+    status: row.status || 'pending',
+    created_at: row.created_at,
+  };
+}
+
+async function initDatabase() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS stores (
+      id VARCHAR(64) PRIMARY KEY,
+      name VARCHAR(160) NOT NULL,
+      city_or_branch VARCHAR(160) NOT NULL,
+      manager_name VARCHAR(160) NOT NULL,
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      orders_count INTEGER NOT NULL DEFAULT 0,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS users (
+      id VARCHAR(64) PRIMARY KEY,
+      name VARCHAR(160) NOT NULL,
+      phone_or_email VARCHAR(160) NOT NULL UNIQUE,
+      password_hash TEXT NOT NULL DEFAULT '',
+      role VARCHAR(32) NOT NULL CHECK (role IN ('super_admin', 'admin', 'supervisor', 'store', 'user', 'customer')),
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      permissions JSONB NOT NULL DEFAULT '[]'::jsonb,
+      store_id VARCHAR(64) REFERENCES stores(id) ON DELETE SET NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
+    CREATE INDEX IF NOT EXISTS idx_users_store_id ON users(store_id);
+
+    CREATE TABLE IF NOT EXISTS store_products (
+      id VARCHAR(64) PRIMARY KEY,
+      store_id VARCHAR(64) NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+      name VARCHAR(180) NOT NULL,
+      category VARCHAR(64) NOT NULL DEFAULT 'general',
+      price NUMERIC(14, 2) NOT NULL CHECK (price >= 0),
+      stock INTEGER NOT NULL DEFAULT 0 CHECK (stock >= 0),
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_store_products_store_id ON store_products(store_id);
+
+    CREATE TABLE IF NOT EXISTS studies (
+      id VARCHAR(64) PRIMARY KEY,
+      title VARCHAR(200) NOT NULL,
+      study_type VARCHAR(32) NOT NULL,
+      estimated_total NUMERIC(14, 2) NOT NULL DEFAULT 0,
+      notes TEXT NOT NULL DEFAULT '',
+      created_by VARCHAR(64) REFERENCES users(id) ON DELETE SET NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS orders (
+      id VARCHAR(64) PRIMARY KEY,
+      store_id VARCHAR(64) NOT NULL REFERENCES stores(id) ON DELETE RESTRICT,
+      store_name VARCHAR(160) NOT NULL,
+      requester_name VARCHAR(160) NOT NULL,
+      linked_study_id VARCHAR(64) REFERENCES studies(id) ON DELETE SET NULL,
+      total_amount NUMERIC(14, 2) NOT NULL DEFAULT 0,
+      status VARCHAR(32) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed', 'completed', 'cancelled')),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  await pool.query(`
+    ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
+    ALTER TABLE users ADD CONSTRAINT users_role_check
+      CHECK (role IN ('super_admin', 'admin', 'supervisor', 'store', 'user', 'customer'));
+  `);
+
+  if (process.env.SEED_SUPER_ADMIN_EMAIL && process.env.SEED_SUPER_ADMIN_PASSWORD) {
+    const email = String(process.env.SEED_SUPER_ADMIN_EMAIL).trim().toLowerCase();
+    const existing = await pool.query(
+      'SELECT id FROM users WHERE LOWER(phone_or_email) = $1 LIMIT 1',
+      [email]
+    );
+    if (existing.rows.length === 0) {
+      const permissions = [
         'manage_users',
         'manage_stores',
         'create_store',
@@ -93,101 +242,127 @@ if (process.env.SEED_SUPER_ADMIN_EMAIL && process.env.SEED_SUPER_ADMIN_PASSWORD)
         'edit_prices',
         'create_study',
         'submit_order',
-      ],
-      store_id: null,
-    });
+      ];
+      await pool.query(
+        `INSERT INTO users (id, name, phone_or_email, password_hash, role, is_active, permissions, store_id)
+         VALUES ($1, $2, $3, $4, 'super_admin', TRUE, $5::jsonb, NULL)
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          'usr_super_admin_01',
+          process.env.SEED_SUPER_ADMIN_NAME || 'Super Admin',
+          email,
+          hashPassword(String(process.env.SEED_SUPER_ADMIN_PASSWORD)),
+          JSON.stringify(permissions),
+        ]
+      );
+    }
   }
 }
 
-// Public route: Register customer account (does NOT require Bearer token; forces role = 'customer')
-app.post('/api/auth/register', (req, res) => {
-  const { name, phone, email, password } = req.body || {};
-  const cleanName = String(name || '').trim();
-  const cleanPhone = String(phone || '').trim();
-  const cleanEmail = String(email || '').trim().toLowerCase();
-  const identifier = cleanEmail || cleanPhone.toLowerCase();
-
-  if (!cleanName || !identifier || !password || String(password).length < 4) {
-    return res.status(400).json({
-      error: 'يرجى إدخال الاسم الكامل والبريد أو الهاتف وكلمة مرور صالحة.',
-    });
+// Healthcheck (public)
+app.get('/health', async (_req, res) => {
+  try {
+    await pool.query('SELECT 1');
+    res.json({ ok: true, db: 'postgres' });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
   }
-
-  const exists = db.users.some((u) => {
-    const uIdent = String(u.phone_or_email || '').trim().toLowerCase();
-    const uEmail = String(u.email || '').trim().toLowerCase();
-    const uPhone = String(u.phone || '').trim();
-    return (
-      uIdent === identifier ||
-      (cleanEmail && (uEmail === cleanEmail || uIdent === cleanEmail)) ||
-      (cleanPhone && (uPhone === cleanPhone || uIdent === cleanPhone.toLowerCase()))
-    );
-  });
-
-  if (exists) {
-    return res.status(409).json({ error: 'هذا الحساب مسجل مسبقاً.' });
-  }
-
-  const newUser = {
-    id: `usr_${crypto.randomBytes(6).toString('hex')}`,
-    name: cleanName,
-    phone: cleanPhone,
-    email: cleanEmail,
-    phone_or_email: identifier,
-    password_hash: hashPassword(String(password)),
-    role: 'customer',
-    is_active: true,
-    permissions: ['create_study', 'submit_order'],
-    store_id: null,
-    created_at: new Date().toISOString(),
-  };
-
-  db.users.push(newUser);
-
-  const token = signJwt({
-    sub: newUser.id,
-    role: newUser.role,
-    storeId: null,
-    isActive: true,
-  });
-
-  return res.status(201).json({
-    token,
-    user: sanitizeUser(newUser),
-  });
 });
 
-// Public route: Login (does NOT require Bearer token)
-app.post('/api/auth/login', (req, res) => {
-  const { phone_or_email, password } = req.body || {};
-  const identifier = String(phone_or_email || '').trim().toLowerCase();
-  if (!identifier || !password) {
-    return res.status(400).json({ error: 'يرجى إدخال البريد/الهاتف وكلمة المرور.' });
+// Public route: Register customer account
+app.post('/api/auth/register', async (req, res) => {
+  try {
+    const { name, phone, email, password } = req.body || {};
+    const cleanName = String(name || '').trim();
+    const cleanPhone = String(phone || '').trim();
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const identifier = cleanEmail || cleanPhone.toLowerCase();
+
+    if (!cleanName || !identifier || !password || String(password).length < 4) {
+      return res.status(400).json({
+        error: 'يرجى إدخال الاسم الكامل والبريد أو الهاتف وكلمة مرور صالحة.',
+      });
+    }
+
+    const candidates = [identifier];
+    if (cleanEmail) candidates.push(cleanEmail);
+    if (cleanPhone) candidates.push(cleanPhone.toLowerCase());
+
+    const dup = await pool.query(
+      'SELECT id FROM users WHERE LOWER(phone_or_email) = ANY($1::text[]) LIMIT 1',
+      [candidates]
+    );
+    if (dup.rows.length > 0) {
+      return res.status(409).json({ error: 'هذا الحساب مسجل مسبقاً.' });
+    }
+
+    const id = `usr_${crypto.randomBytes(6).toString('hex')}`;
+    const permissions = ['create_study', 'submit_order'];
+    const passwordHash = hashPassword(String(password));
+
+    const inserted = await pool.query(
+      `INSERT INTO users (id, name, phone_or_email, password_hash, role, is_active, permissions, store_id)
+       VALUES ($1, $2, $3, $4, 'customer', TRUE, $5::jsonb, NULL)
+       RETURNING *`,
+      [id, cleanName, identifier, passwordHash, JSON.stringify(permissions)]
+    );
+
+    const user = mapUserRow(inserted.rows[0]);
+    const token = signJwt({
+      sub: user.id,
+      role: user.role,
+      storeId: null,
+      isActive: true,
+    });
+
+    return res.status(201).json({
+      token,
+      user: sanitizeUser(user),
+    });
+  } catch (err) {
+    console.error('Register error:', err);
+    return res.status(500).json({ error: 'حدث خطأ أثناء إنشاء الحساب.' });
   }
+});
 
-  const user = db.users.find((u) => {
-    const uIdent = String(u.phone_or_email || '').trim().toLowerCase();
-    const uEmail = String(u.email || '').trim().toLowerCase();
-    const uPhone = String(u.phone || '').trim().toLowerCase();
-    return uIdent === identifier || uEmail === identifier || uPhone === identifier;
-  });
+// Public route: Login
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    const { phone_or_email, password } = req.body || {};
+    const identifier = String(phone_or_email || '').trim().toLowerCase();
+    if (!identifier || !password) {
+      return res.status(400).json({ error: 'يرجى إدخال البريد/الهاتف وكلمة المرور.' });
+    }
 
-  if (!user || !verifyPassword(String(password), user.password_hash)) {
-    return res.status(401).json({ error: 'بيانات الدخول غير صحيحة.' });
+    const result = await pool.query(
+      'SELECT * FROM users WHERE LOWER(phone_or_email) = $1 LIMIT 1',
+      [identifier]
+    );
+    if (result.rows.length === 0) {
+      return res.status(401).json({ error: 'بيانات الدخول غير صحيحة.' });
+    }
+
+    const user = mapUserRow(result.rows[0]);
+    if (!verifyPassword(String(password), user.password_hash)) {
+      return res.status(401).json({ error: 'بيانات الدخول غير صحيحة.' });
+    }
+
+    if (!user.is_active) {
+      return res.status(403).json({ error: 'الحساب موقوف حالياً ولا يسمح بتسجيل الدخول.' });
+    }
+
+    const token = signJwt({
+      sub: user.id,
+      role: user.role,
+      storeId: user.store_id || null,
+      isActive: true,
+    });
+
+    return res.json({ token, user: sanitizeUser(user) });
+  } catch (err) {
+    console.error('Login error:', err);
+    return res.status(500).json({ error: 'حدث خطأ أثناء تسجيل الدخول.' });
   }
-
-  if (user.is_active === false) {
-    return res.status(403).json({ error: 'الحساب موقوف حالياً ولا يسمح بتسجيل الدخول.' });
-  }
-
-  const token = signJwt({
-    sub: user.id,
-    role: user.role,
-    storeId: user.store_id || null,
-    isActive: true,
-  });
-
-  return res.json({ token, user: sanitizeUser(user) });
 });
 
 // Auth middleware for all protected /api routes
@@ -237,215 +412,495 @@ function isAdminOrAbove(actor) {
 app.use('/api', attachActor);
 
 // 1) Bootstrap workspace data filtered by role
-app.get('/api/workspace/bootstrap', (req, res) => {
-  const { role, storeId } = req.actor;
+app.get('/api/workspace/bootstrap', async (req, res) => {
+  try {
+    const { role, storeId } = req.actor;
 
-  const visibleStores =
-    role === 'store' ? db.stores.filter((s) => s.id === storeId) : db.stores;
+    const storesRes =
+      role === 'store'
+        ? await pool.query('SELECT * FROM stores WHERE id = $1 ORDER BY updated_at DESC', [storeId])
+        : await pool.query('SELECT * FROM stores ORDER BY updated_at DESC');
 
-  const visibleUsers = isAdminOrAbove(req.actor) ? db.users.map(sanitizeUser) : [];
+    const usersRes = isAdminOrAbove(req.actor)
+      ? await pool.query('SELECT * FROM users ORDER BY updated_at DESC')
+      : { rows: [] };
 
-  const visibleOrders =
-    role === 'store' ? db.orders.filter((o) => o.store_id === storeId) : db.orders;
+    const ordersRes =
+      role === 'store'
+        ? await pool.query('SELECT * FROM orders WHERE store_id = $1 ORDER BY created_at DESC', [storeId])
+        : await pool.query('SELECT * FROM orders ORDER BY created_at DESC');
 
-  res.json({
-    users: visibleUsers,
-    stores: visibleStores,
-    orders: visibleOrders,
-    studies: db.studies,
-  });
+    const studiesRes = await pool.query('SELECT * FROM studies ORDER BY created_at DESC');
+
+    res.json({
+      users: usersRes.rows.map((r) => sanitizeUser(mapUserRow(r))),
+      stores: storesRes.rows.map(mapStoreRow),
+      orders: ordersRes.rows.map(mapOrderRow),
+      studies: studiesRes.rows.map(mapStudyRow),
+    });
+  } catch (err) {
+    console.error('Bootstrap error:', err);
+    res.status(500).json({ error: 'تعذر تحميل بيانات مساحة العمل.' });
+  }
 });
 
 // 2) Upsert user & permissions
-app.post('/api/admin/users/upsert', (req, res) => {
-  if (!isAdminOrAbove(req.actor)) {
-    return res.status(403).json({
-      error: 'عذراً، إدارة المستخدمين والصلاحيات مقتصرة على الأدمن والسوبر أدمن فقط.',
-    });
-  }
-
-  const incoming = req.body || {};
-  const targetRole = String(incoming.role || 'user').toLowerCase();
-  const existing = db.users.find((u) => u.id === incoming.id);
-
-  if (!isSuperAdmin(req.actor)) {
-    if (
-      targetRole === 'super_admin' ||
-      targetRole === 'admin' ||
-      (existing && (existing.role === 'super_admin' || existing.role === 'admin'))
-    ) {
+app.post('/api/admin/users/upsert', async (req, res) => {
+  try {
+    if (!isAdminOrAbove(req.actor)) {
       return res.status(403).json({
-        error: 'عذراً، إنشاء أو تعديل حسابات super_admin أو admin مقتصر على السوبر أدمن فقط.',
+        error: 'عذراً، إدارة المستخدمين والصلاحيات مقتصرة على الأدمن والسوبر أدمن فقط.',
       });
     }
-  }
 
-  const record = {
-    ...(existing || {}),
-    ...incoming,
-    password_hash: incoming.password
+    const incoming = req.body || {};
+    if (!incoming.id || !incoming.name || !incoming.phone_or_email) {
+      return res.status(400).json({ error: 'بيانات المستخدم غير مكتملة.' });
+    }
+
+    const targetRole = String(incoming.role || 'user').toLowerCase();
+    const existingRes = await pool.query('SELECT * FROM users WHERE id = $1 LIMIT 1', [incoming.id]);
+    const existing = existingRes.rows[0] ? mapUserRow(existingRes.rows[0]) : null;
+
+    if (!isSuperAdmin(req.actor)) {
+      if (
+        targetRole === 'super_admin' ||
+        targetRole === 'admin' ||
+        (existing && (existing.role === 'super_admin' || existing.role === 'admin'))
+      ) {
+        return res.status(403).json({
+          error: 'عذراً، إنشاء أو تعديل حسابات super_admin أو admin مقتصر على السوبر أدمن فقط.',
+        });
+      }
+    }
+
+    const passwordHash = incoming.password
       ? hashPassword(String(incoming.password))
-      : (existing ? existing.password_hash : ''),
-  };
-  delete record.password;
+      : existing
+      ? existing.password_hash
+      : '';
 
-  const idx = db.users.findIndex((u) => u.id === record.id);
-  if (idx >= 0) db.users[idx] = record;
-  else db.users.push(record);
+    const permissions = normalizePermissions(
+      incoming.permissions !== undefined ? incoming.permissions : existing?.permissions || []
+    );
 
-  res.json({ ok: true, user: sanitizeUser(record) });
+    const isActive =
+      incoming.is_active !== undefined
+        ? Boolean(incoming.is_active)
+        : incoming.isActive !== undefined
+        ? Boolean(incoming.isActive)
+        : existing
+        ? existing.is_active
+        : true;
+
+    const storeId =
+      incoming.store_id !== undefined
+        ? incoming.store_id
+        : incoming.storeId !== undefined
+        ? incoming.storeId
+        : existing?.store_id || null;
+
+    const upserted = await pool.query(
+      `INSERT INTO users (id, name, phone_or_email, password_hash, role, is_active, permissions, store_id, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, NOW())
+       ON CONFLICT (id) DO UPDATE SET
+         name = EXCLUDED.name,
+         phone_or_email = EXCLUDED.phone_or_email,
+         password_hash = CASE WHEN EXCLUDED.password_hash <> '' THEN EXCLUDED.password_hash ELSE users.password_hash END,
+         role = EXCLUDED.role,
+         is_active = EXCLUDED.is_active,
+         permissions = EXCLUDED.permissions,
+         store_id = EXCLUDED.store_id,
+         updated_at = NOW()
+       RETURNING *`,
+      [
+        String(incoming.id),
+        String(incoming.name).trim(),
+        String(incoming.phone_or_email).trim().toLowerCase(),
+        passwordHash,
+        targetRole,
+        isActive,
+        JSON.stringify(permissions),
+        storeId,
+      ]
+    );
+
+    const saved = mapUserRow(upserted.rows[0]);
+    res.json({ ok: true, user: sanitizeUser(saved) });
+  } catch (err) {
+    console.error('Upsert user error:', err);
+    res.status(500).json({ error: 'تعذر حفظ بيانات المستخدم.' });
+  }
 });
 
 // 3) Create/update store
-app.post('/api/stores', (req, res) => {
-  const { role, storeId } = req.actor;
-  const store = req.body || {};
-  const exists = db.stores.some((s) => s.id === store.id);
+app.post('/api/stores', async (req, res) => {
+  try {
+    const { role, storeId } = req.actor;
+    const store = req.body || {};
+    if (!store.id || !store.name) {
+      return res.status(400).json({ error: 'معرّف واسم المتجر مطلوبان.' });
+    }
 
-  if (role === 'user' || role === 'customer' || role === 'supervisor') {
-    return res.status(403).json({
-      error: 'عذراً، هذا الدور يتيح الاطلاع على المتاجر فقط دون إضافة أو تعديل.',
-    });
-  }
+    const existsRes = await pool.query('SELECT id FROM stores WHERE id = $1 LIMIT 1', [store.id]);
+    const exists = existsRes.rows.length > 0;
 
-  if (role === 'store') {
-    if (!exists || store.id !== storeId) {
+    if (role === 'user' || role === 'customer' || role === 'supervisor') {
+      return res.status(403).json({
+        error: 'عذراً، هذا الدور يتيح الاطلاع على المتاجر فقط دون إضافة أو تعديل.',
+      });
+    }
+
+    if (role === 'store' && (!exists || store.id !== storeId)) {
       return res.status(403).json({
         error: 'عذراً، يمكنك تعديل بيانات متجرك الخاص فقط.',
       });
     }
+
+    const cityOrBranch = String(store.city_or_branch || store.city || 'غير محدد');
+    const managerName = String(store.manager_name || store.managerName || 'غير محدد');
+    const isActive =
+      store.is_active !== undefined
+        ? Boolean(store.is_active)
+        : store.isActive !== undefined
+        ? Boolean(store.isActive)
+        : true;
+    const ordersCount = Number(store.orders_count ?? store.ordersCount ?? 0);
+
+    const upserted = await pool.query(
+      `INSERT INTO stores (id, name, city_or_branch, manager_name, is_active, orders_count, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, NOW())
+       ON CONFLICT (id) DO UPDATE SET
+         name = EXCLUDED.name,
+         city_or_branch = EXCLUDED.city_or_branch,
+         manager_name = EXCLUDED.manager_name,
+         is_active = EXCLUDED.is_active,
+         orders_count = GREATEST(stores.orders_count, EXCLUDED.orders_count),
+         updated_at = NOW()
+       RETURNING *`,
+      [String(store.id), String(store.name).trim(), cityOrBranch, managerName, isActive, ordersCount]
+    );
+
+    res.json({ ok: true, store: mapStoreRow(upserted.rows[0]) });
+  } catch (err) {
+    console.error('Upsert store error:', err);
+    res.status(500).json({ error: 'تعذر حفظ بيانات المتجر.' });
   }
-
-  const idx = db.stores.findIndex((s) => s.id === store.id);
-  if (idx >= 0) db.stores[idx] = store;
-  else db.stores.push(store);
-
-  res.json({ ok: true, store });
 });
 
 // 4) Store products & prices management
-app.get('/api/stores/:storeId/products', (req, res) => {
-  const { role, storeId } = req.actor;
-  const targetStoreId = req.params.storeId;
+app.get('/api/stores/:storeId/products', async (req, res) => {
+  try {
+    const { role, storeId } = req.actor;
+    const targetStoreId = req.params.storeId;
 
-  if (role === 'store' && targetStoreId !== storeId) {
-    return res.status(403).json({
-      error: 'عذراً، لا يمكنك الاطلاع على منتجات متاجر أخرى.',
-    });
+    if (role === 'store' && targetStoreId !== storeId) {
+      return res.status(403).json({
+        error: 'عذراً، لا يمكنك الاطلاع على منتجات متاجر أخرى.',
+      });
+    }
+
+    const result = await pool.query(
+      'SELECT * FROM store_products WHERE store_id = $1 ORDER BY updated_at DESC',
+      [targetStoreId]
+    );
+    res.json({ products: result.rows.map(mapProductRow) });
+  } catch (err) {
+    console.error('Get products error:', err);
+    res.status(500).json({ error: 'تعذر جلب منتجات المتجر.' });
   }
-
-  const items = db.products.filter((p) => p.store_id === targetStoreId);
-  res.json({ products: items });
 });
 
-app.post('/api/stores/:storeId/products', (req, res) => {
-  const { role, storeId } = req.actor;
-  const targetStoreId = req.params.storeId;
+app.post('/api/stores/:storeId/products', async (req, res) => {
+  try {
+    const { role, storeId } = req.actor;
+    const targetStoreId = req.params.storeId;
 
-  if (role === 'user' || role === 'customer' || role === 'supervisor') {
-    return res.status(403).json({
-      error: 'عذراً، لا يملك هذا الدور صلاحية إضافة أو تعديل المنتجات أو الأسعار.',
-    });
+    if (role === 'user' || role === 'customer' || role === 'supervisor') {
+      return res.status(403).json({
+        error: 'عذراً، لا يملك هذا الدور صلاحية إضافة أو تعديل المنتجات أو الأسعار.',
+      });
+    }
+
+    if (role === 'store' && targetStoreId !== storeId) {
+      return res.status(403).json({
+        error: 'عذراً، يمكنك تعديل منتجات متجرك المخصص فقط.',
+      });
+    }
+
+    const product = req.body || {};
+    if (!product.id || !product.name) {
+      return res.status(400).json({ error: 'معرّف واسم المنتج مطلوبان.' });
+    }
+
+    const upserted = await pool.query(
+      `INSERT INTO store_products (id, store_id, name, category, price, stock, is_active, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+       ON CONFLICT (id) DO UPDATE SET
+         name = EXCLUDED.name,
+         category = EXCLUDED.category,
+         price = EXCLUDED.price,
+         stock = EXCLUDED.stock,
+         is_active = EXCLUDED.is_active,
+         updated_at = NOW()
+       RETURNING *`,
+      [
+        String(product.id),
+        targetStoreId,
+        String(product.name).trim(),
+        String(product.category || 'general'),
+        Math.max(0, Number(product.price || 0)),
+        Math.max(0, parseInt(product.stock ?? 0, 10) || 0),
+        product.is_active !== undefined ? Boolean(product.is_active) : true,
+      ]
+    );
+
+    res.json({ ok: true, product: mapProductRow(upserted.rows[0]) });
+  } catch (err) {
+    console.error('Upsert product error:', err);
+    res.status(500).json({ error: 'تعذر حفظ بيانات المنتج.' });
   }
-
-  if (role === 'store' && targetStoreId !== storeId) {
-    return res.status(403).json({
-      error: 'عذراً، يمكنك تعديل منتجات متجرك المخصص فقط.',
-    });
-  }
-
-  const product = { ...(req.body || {}), store_id: targetStoreId };
-  const idx = db.products.findIndex((p) => p.id === product.id);
-  if (idx >= 0) db.products[idx] = product;
-  else db.products.push(product);
-
-  res.json({ ok: true, product });
 });
 
 // 5) Orders (Invoices)
-app.get('/api/orders', (req, res) => {
-  const { role, storeId } = req.actor;
-  const visible =
-    role === 'store' ? db.orders.filter((o) => o.store_id === storeId) : db.orders;
-  res.json({ orders: visible });
+app.get('/api/orders', async (req, res) => {
+  try {
+    const { role, storeId } = req.actor;
+    const result =
+      role === 'store'
+        ? await pool.query('SELECT * FROM orders WHERE store_id = $1 ORDER BY created_at DESC', [storeId])
+        : await pool.query('SELECT * FROM orders ORDER BY created_at DESC');
+    res.json({ orders: result.rows.map(mapOrderRow) });
+  } catch (err) {
+    console.error('Get orders error:', err);
+    res.status(500).json({ error: 'تعذر جلب الفواتير.' });
+  }
 });
 
-app.post('/api/orders', (req, res) => {
-  const order = req.body || {};
-  const storeId = order.store_id || order.storeId;
-  if (!order.id || !storeId) {
-    return res.status(400).json({ error: 'بيانات الطلب غير مكتملة (id و store_id مطلوبان).' });
+app.post('/api/orders', async (req, res) => {
+  try {
+    const order = req.body || {};
+    const storeId = order.store_id || order.storeId;
+    if (!order.id || !storeId) {
+      return res.status(400).json({ error: 'بيانات الطلب غير مكتملة (id و store_id مطلوبان).' });
+    }
+
+    if (req.actor.role === 'store' && storeId !== req.actor.storeId) {
+      return res.status(403).json({ error: 'لا يمكنك تعديل طلبات متجر آخر.' });
+    }
+
+    const existing = await pool.query('SELECT id FROM orders WHERE id = $1 LIMIT 1', [order.id]);
+    const isNew = existing.rows.length === 0;
+
+    const upserted = await pool.query(
+      `INSERT INTO orders (id, store_id, store_name, requester_name, linked_study_id, total_amount, status, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8::timestamptz, NOW()))
+       ON CONFLICT (id) DO UPDATE SET
+         store_id = EXCLUDED.store_id,
+         store_name = EXCLUDED.store_name,
+         requester_name = EXCLUDED.requester_name,
+         linked_study_id = EXCLUDED.linked_study_id,
+         total_amount = EXCLUDED.total_amount,
+         status = EXCLUDED.status
+       RETURNING *`,
+      [
+        String(order.id),
+        String(storeId),
+        String(order.store_name || order.storeName || 'متجر'),
+        String(order.requester_name || order.requesterName || 'عميل'),
+        order.linked_study_id || order.linkedStudyId || null,
+        Number(order.total_amount ?? order.totalAmount ?? 0),
+        String(order.status || 'pending'),
+        order.created_at || null,
+      ]
+    );
+
+    if (isNew) {
+      await pool.query(
+        'UPDATE stores SET orders_count = orders_count + 1, updated_at = NOW() WHERE id = $1',
+        [String(storeId)]
+      );
+    }
+
+    res.json({ ok: true, order: mapOrderRow(upserted.rows[0]) });
+  } catch (err) {
+    console.error('Upsert order error:', err);
+    res.status(500).json({ error: 'تعذر حفظ الفاتورة.' });
   }
-
-  if (req.actor.role === 'store' && storeId !== req.actor.storeId) {
-    return res.status(403).json({ error: 'لا يمكنك تعديل طلبات متجر آخر.' });
-  }
-
-  const normalized = {
-    ...order,
-    store_id: storeId,
-    status: order.status || 'pending',
-    created_at: order.created_at || new Date().toISOString(),
-  };
-
-  const idx = db.orders.findIndex((o) => o.id === normalized.id);
-  if (idx >= 0) db.orders[idx] = normalized;
-  else db.orders.push(normalized);
-
-  res.json({ ok: true, order: normalized });
 });
 
 // 6) Studies
-app.get('/api/studies', (req, res) => {
-  res.json({ studies: db.studies });
+app.get('/api/studies', async (_req, res) => {
+  try {
+    const result = await pool.query('SELECT * FROM studies ORDER BY created_at DESC');
+    res.json({ studies: result.rows.map(mapStudyRow) });
+  } catch (err) {
+    console.error('Get studies error:', err);
+    res.status(500).json({ error: 'تعذر جلب الدراسات.' });
+  }
 });
 
-app.post('/api/studies', (req, res) => {
-  const study = req.body || {};
-  if (!study.id) {
-    return res.status(400).json({ error: 'معرّف الدراسة (id) مطلوب.' });
+app.post('/api/studies', async (req, res) => {
+  try {
+    const study = req.body || {};
+    if (!study.id) {
+      return res.status(400).json({ error: 'معرّف الدراسة (id) مطلوب.' });
+    }
+
+    const upserted = await pool.query(
+      `INSERT INTO studies (id, title, study_type, estimated_total, notes, created_by, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::timestamptz, NOW()))
+       ON CONFLICT (id) DO UPDATE SET
+         title = EXCLUDED.title,
+         study_type = EXCLUDED.study_type,
+         estimated_total = EXCLUDED.estimated_total,
+         notes = EXCLUDED.notes
+       RETURNING *`,
+      [
+        String(study.id),
+        String(study.title || 'دراسة منظومة شمسية'),
+        String(study.study_type || study.studyType || 'solar'),
+        Number(study.estimated_total ?? study.estimatedTotal ?? 0),
+        String(study.notes || ''),
+        study.created_by || req.actor.id,
+        study.created_at || null,
+      ]
+    );
+
+    res.json({ ok: true, study: mapStudyRow(upserted.rows[0]) });
+  } catch (err) {
+    console.error('Upsert study error:', err);
+    res.status(500).json({ error: 'تعذر حفظ الدراسة.' });
   }
-
-  const normalized = {
-    ...study,
-    created_by: study.created_by || req.actor.id,
-    created_at: study.created_at || new Date().toISOString(),
-  };
-
-  const idx = db.studies.findIndex((st) => st.id === normalized.id);
-  if (idx >= 0) db.studies[idx] = normalized;
-  else db.studies.push(normalized);
-
-  res.json({ ok: true, study: normalized });
 });
 
-app.delete('/api/studies/:studyId', (req, res) => {
-  const targetId = req.params.studyId;
-  const idx = db.studies.findIndex((st) => st.id === targetId);
-  if (idx < 0) {
-    return res.status(404).json({ error: 'الدراسة غير موجودة.' });
+app.delete('/api/studies/:studyId', async (req, res) => {
+  try {
+    const targetId = req.params.studyId;
+    const found = await pool.query('SELECT * FROM studies WHERE id = $1 LIMIT 1', [targetId]);
+    if (found.rows.length === 0) {
+      return res.status(404).json({ error: 'الدراسة غير موجودة.' });
+    }
+    const existing = found.rows[0];
+    if (!isAdminOrAbove(req.actor) && existing.created_by !== req.actor.id) {
+      return res.status(403).json({ error: 'لا تملك صلاحية حذف هذه الدراسة.' });
+    }
+    await pool.query('DELETE FROM studies WHERE id = $1', [targetId]);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Delete study error:', err);
+    res.status(500).json({ error: 'تعذر حذف الدراسة.' });
   }
-  const existing = db.studies[idx];
-  if (!isAdminOrAbove(req.actor) && existing.created_by !== req.actor.id) {
-    return res.status(403).json({ error: 'لا تملك صلاحية حذف هذه الدراسة.' });
-  }
-  db.studies.splice(idx, 1);
-  res.json({ ok: true });
 });
 
 // 7) Full workspace sync (Admin/Super Admin only)
-app.post('/api/workspace/sync', (req, res) => {
-  if (!isAdminOrAbove(req.actor)) {
-    return res.status(403).json({ error: 'المزامنة الكاملة مقتصرة على الأدمن والسوبر أدمن.' });
+app.post('/api/workspace/sync', async (req, res) => {
+  const client = await pool.connect();
+  try {
+    if (!isAdminOrAbove(req.actor)) {
+      return res.status(403).json({ error: 'المزامنة الكاملة مقتصرة على الأدمن والسوبر أدمن.' });
+    }
+
+    const { stores, orders, studies } = req.body || {};
+    await client.query('BEGIN');
+
+    if (Array.isArray(stores)) {
+      for (const s of stores) {
+        if (!s || !s.id || !s.name) continue;
+        await client.query(
+          `INSERT INTO stores (id, name, city_or_branch, manager_name, is_active, orders_count, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, NOW())
+           ON CONFLICT (id) DO UPDATE SET
+             name = EXCLUDED.name,
+             city_or_branch = EXCLUDED.city_or_branch,
+             manager_name = EXCLUDED.manager_name,
+             is_active = EXCLUDED.is_active,
+             orders_count = GREATEST(stores.orders_count, EXCLUDED.orders_count),
+             updated_at = NOW()`,
+          [
+            String(s.id),
+            String(s.name).trim(),
+            String(s.city_or_branch || s.city || 'غير محدد'),
+            String(s.manager_name || s.managerName || 'غير محدد'),
+            s.is_active !== undefined ? Boolean(s.is_active) : s.isActive !== undefined ? Boolean(s.isActive) : true,
+            Number(s.orders_count ?? s.ordersCount ?? 0),
+          ]
+        );
+      }
+    }
+
+    if (Array.isArray(studies)) {
+      for (const st of studies) {
+        if (!st || !st.id) continue;
+        await client.query(
+          `INSERT INTO studies (id, title, study_type, estimated_total, notes, created_by, created_at)
+           VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::timestamptz, NOW()))
+           ON CONFLICT (id) DO UPDATE SET
+             title = EXCLUDED.title,
+             study_type = EXCLUDED.study_type,
+             estimated_total = EXCLUDED.estimated_total,
+             notes = EXCLUDED.notes`,
+          [
+            String(st.id),
+            String(st.title || 'دراسة منظومة شمسية'),
+            String(st.study_type || st.studyType || 'solar'),
+            Number(st.estimated_total ?? st.estimatedTotal ?? 0),
+            String(st.notes || ''),
+            st.created_by || req.actor.id,
+            st.created_at || null,
+          ]
+        );
+      }
+    }
+
+    if (Array.isArray(orders)) {
+      for (const o of orders) {
+        const storeId = o?.store_id || o?.storeId;
+        if (!o || !o.id || !storeId) continue;
+        await client.query(
+          `INSERT INTO orders (id, store_id, store_name, requester_name, linked_study_id, total_amount, status, created_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8::timestamptz, NOW()))
+           ON CONFLICT (id) DO UPDATE SET
+             store_id = EXCLUDED.store_id,
+             store_name = EXCLUDED.store_name,
+             requester_name = EXCLUDED.requester_name,
+             linked_study_id = EXCLUDED.linked_study_id,
+             total_amount = EXCLUDED.total_amount,
+             status = EXCLUDED.status`,
+          [
+            String(o.id),
+            String(storeId),
+            String(o.store_name || o.storeName || 'متجر'),
+            String(o.requester_name || o.requesterName || 'عميل'),
+            o.linked_study_id || o.linkedStudyId || null,
+            Number(o.total_amount ?? o.totalAmount ?? 0),
+            String(o.status || 'pending'),
+            o.created_at || null,
+          ]
+        );
+      }
+    }
+
+    await client.query('COMMIT');
+    res.json({ ok: true });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error('Sync error:', err);
+    res.status(500).json({ error: 'تعذر مزامنة البيانات مع قاعدة البيانات.' });
+  } finally {
+    client.release();
   }
-  const { stores, orders, studies } = req.body || {};
-  if (Array.isArray(stores)) db.stores = stores;
-  if (Array.isArray(orders)) db.orders = orders;
-  if (Array.isArray(studies)) db.studies = studies;
-  res.json({ ok: true });
 });
 
 const PORT = process.env.PORT || 4000;
-app.listen(PORT, () => {
-  console.log(`Sam Energy API listening on port ${PORT}`);
-});
+
+initDatabase()
+  .then(() => {
+    app.listen(PORT, () => {
+      console.log(`Sam Energy API (PostgreSQL) listening on port ${PORT}`);
+    });
+  })
+  .catch((err) => {
+    console.error('Failed to initialize PostgreSQL database:', err);
+    process.exit(1);
+  });
