@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../controllers/app_workspace_controller.dart';
 import '../repositories/api_workspace_repository.dart';
+import '../widgets/bootstrap_debug_helper.dart';
 import '../widgets/sam_brand_logo.dart';
 
 class AdminLoginScreen extends StatefulWidget {
@@ -34,6 +35,23 @@ class _AdminLoginScreenState extends State<AdminLoginScreen> {
     super.dispose();
   }
 
+  String _extractTokenFromRepository(ApiWorkspaceRepository repo) {
+    final dynamic dynRepo = repo;
+    try {
+      final token = dynRepo.token;
+      if (token is String && token.trim().isNotEmpty) return token.trim();
+    } catch (_) {}
+    try {
+      final token = dynRepo.authToken;
+      if (token is String && token.trim().isNotEmpty) return token.trim();
+    } catch (_) {}
+    try {
+      final token = dynRepo.currentToken;
+      if (token is String && token.trim().isNotEmpty) return token.trim();
+    } catch (_) {}
+    return '';
+  }
+
   Future<void> _submit() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
     setState(() {
@@ -48,6 +66,20 @@ class _AdminLoginScreenState extends State<AdminLoginScreen> {
       );
 
       widget.controller.setCurrentAdmin(user);
+      if (!mounted) return;
+
+      final token = _extractTokenFromRepository(widget.apiRepository);
+      await runBootstrapDebug(
+        context,
+        token,
+        onLoaded: (stores, studies, orders) {
+          final dynamic dynController = widget.controller;
+          try {
+            dynController.applyBootstrapData?.call(stores, studies, orders);
+          } catch (_) {}
+        },
+      );
+
       if (!mounted) return;
       widget.onLoginSuccess();
     } catch (e) {
@@ -193,3 +225,4 @@ class _AdminLoginScreenState extends State<AdminLoginScreen> {
     );
   }
 }
+
