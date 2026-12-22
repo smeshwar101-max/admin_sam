@@ -1,4 +1,3 @@
-// المسار: admin_sam/lib/main.dart
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'controllers/app_workspace_controller.dart';
@@ -108,13 +107,14 @@ class _SamAdminAppState extends State<SamAdminApp> {
         }),
       );
     }
+    await _controller.loadFromDatabase();
     if (mounted) {
       setState(() {});
     }
   }
 
   Future<void> _handleLogout() async {
-    _apiRepository.authToken = null;
+    await _apiRepository.clearToken();
     _controller.setCurrentAdmin(null);
     await _tokenStorage.clearSession();
     if (mounted) {
@@ -155,4 +155,3 @@ class _SamAdminAppState extends State<SamAdminApp> {
     );
   }
 }
-
