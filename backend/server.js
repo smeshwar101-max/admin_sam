@@ -21,8 +21,47 @@ const pool = new Pool({
   ssl: isLocalDb ? false : { rejectUnauthorized: false },
 });
 
-const JWT_SECRET = process.env.JWT_SECRET || 'dev_secret_change_me_in_prod';
-const ALLOW_DEV_HEADERS = process.env.ALLOW_DEV_HEADERS === 'true';
+const IS_PROD = process.env.NODE_ENV === 'production';
+const JWT_SECRET = process.env.JWT_SECRET;
+
+if (!JWT_SECRET || (IS_PROD && JWT_SECRET === 'dev_secret_change_me_in_prod')) {
+  console.error('FATAL: JWT_SECRET must be set to a strong secret in environment variables.');
+  process.exit(1);
+}
+
+const EFFECTIVE_JWT_SECRET = JWT_SECRET;
+const ALLOW_DEV_HEADERS = process.env.ALLOW_DEV_HEADERS === 'true' && !IS_PROD;
+
+// Rate limiter for login attempts
+const loginAttempts = new Map();
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const MAX_LOGIN_ATTEMPTS = 10;
+
+function rateLimitLogin(req, res, next) {
+  const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+  const now = Date.now();
+  const entry = loginAttempts.get(ip) || { count: 0, resetAt: now + LOGIN_WINDOW_MS };
+
+  if (now > entry.resetAt) {
+    entry.count = 0;
+    entry.resetAt = now + LOGIN_WINDOW_MS;
+  }
+
+  entry.count += 1;
+  loginAttempts.set(ip, entry);
+
+  if (entry.count > MAX_LOGIN_ATTEMPTS) {
+    return res.status(429).json({ error: 'تم تجاوز الحد المسموح لمحاولات الدخول. حاول لاحقاً.' });
+  }
+  return next();
+}
+
+function timingSafeEqualStr(a, b) {
+  const bufA = Buffer.from(String(a || ''), 'utf8');
+  const bufB = Buffer.from(String(b || ''), 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
 
 // Password hashing & verification using Node built-in scrypt (no external bcrypt required)
 function hashPassword(password) {
@@ -50,24 +89,27 @@ function signJwt(payload, expiresInSeconds = 60 * 60 * 24 * 7) {
   const body = { ...payload, exp: Math.floor(Date.now() / 1000) + expiresInSeconds };
   const payloadB64 = Buffer.from(JSON.stringify(body)).toString('base64url');
   const sigB64 = crypto
-    .createHmac('sha256', JWT_SECRET)
+    .createHmac('sha256', EFFECTIVE_JWT_SECRET)
     .update(`${headerB64}.${payloadB64}`)
     .digest('base64url');
   return `${headerB64}.${payloadB64}.${sigB64}`;
 }
 
 function verifyJwt(token) {
+  if (!token || typeof token !== 'string') return null;
   const parts = token.split('.');
   if (parts.length !== 3) return null;
   const [headerB64, payloadB64, sigB64] = parts;
-  const expectedSig = crypto
-    .createHmac('sha256', JWT_SECRET)
-    .update(`${headerB64}.${payloadB64}`)
-    .digest('base64url');
-  if (sigB64 !== expectedSig) return null;
   try {
+    const header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8'));
+    if (header.alg !== 'HS256') return null;
+    const expectedSig = crypto
+      .createHmac('sha256', EFFECTIVE_JWT_SECRET)
+      .update(`${headerB64}.${payloadB64}`)
+      .digest('base64url');
+    if (!timingSafeEqualStr(sigB64, expectedSig)) return null;
     const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
-    if (payload.exp && Date.now() >= payload.exp * 1000) return null;
+    if (payload.exp && Math.floor(Date.now() / 1000) >= payload.exp) return null;
     return payload;
   } catch {
     return null;
@@ -101,6 +143,7 @@ function mapUserRow(row) {
     password_hash: row.password_hash,
     role: row.role,
     is_active: Boolean(row.is_active),
+    token_version: Number(row.token_version || 0),
     permissions: normalizePermissions(row.permissions),
     store_id: row.store_id || null,
     updated_at: row.updated_at,
@@ -149,6 +192,7 @@ function mapOrderRow(row) {
     id: row.id,
     store_id: row.store_id,
     store_name: row.store_name,
+    requester_id: row.requester_id || null,
     requester_name: row.requester_name,
     linked_study_id: row.linked_study_id || null,
     total_amount: Number(row.total_amount || 0),
@@ -176,6 +220,7 @@ async function initDatabase() {
       password_hash TEXT NOT NULL DEFAULT '',
       role VARCHAR(32) NOT NULL CHECK (role IN ('super_admin', 'admin', 'supervisor', 'store', 'user', 'customer')),
       is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      token_version INTEGER NOT NULL DEFAULT 0,
       permissions JSONB NOT NULL DEFAULT '[]'::jsonb,
       store_id VARCHAR(64) REFERENCES stores(id) ON DELETE SET NULL,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -211,6 +256,7 @@ async function initDatabase() {
       id VARCHAR(64) PRIMARY KEY,
       store_id VARCHAR(64) NOT NULL REFERENCES stores(id) ON DELETE RESTRICT,
       store_name VARCHAR(160) NOT NULL,
+      requester_id VARCHAR(64) REFERENCES users(id) ON DELETE SET NULL,
       requester_name VARCHAR(160) NOT NULL,
       linked_study_id VARCHAR(64) REFERENCES studies(id) ON DELETE SET NULL,
       total_amount NUMERIC(14, 2) NOT NULL DEFAULT 0,
@@ -220,6 +266,8 @@ async function initDatabase() {
   `);
 
   await pool.query(`
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE orders ADD COLUMN IF NOT EXISTS requester_id VARCHAR(64) REFERENCES users(id) ON DELETE SET NULL;
     ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
     ALTER TABLE users ADD CONSTRAINT users_role_check
       CHECK (role IN ('super_admin', 'admin', 'supervisor', 'store', 'user', 'customer'));
@@ -270,7 +318,7 @@ app.get('/health', async (_req, res) => {
 });
 
 // Public route: Register customer account
-app.post('/api/auth/register', async (req, res) => {
+app.post('/api/auth/register', rateLimitLogin, async (req, res) => {
   try {
     const { name, phone, email, password } = req.body || {};
     const cleanName = String(name || '').trim();
@@ -278,9 +326,9 @@ app.post('/api/auth/register', async (req, res) => {
     const cleanEmail = String(email || '').trim().toLowerCase();
     const identifier = cleanEmail || cleanPhone.toLowerCase();
 
-    if (!cleanName || !identifier || !password || String(password).length < 4) {
+    if (!cleanName || !identifier || !password || String(password).length < 8) {
       return res.status(400).json({
-        error: 'يرجى إدخال الاسم الكامل والبريد أو الهاتف وكلمة مرور صالحة.',
+        error: 'يرجى إدخال الاسم الكامل والبريد أو الهاتف وكلمة مرور لا تقل عن 8 أحرف.',
       });
     }
 
@@ -312,7 +360,7 @@ app.post('/api/auth/register', async (req, res) => {
       sub: user.id,
       role: user.role,
       storeId: null,
-      isActive: true,
+      tv: user.token_version,
     });
 
     return res.status(201).json({
@@ -326,7 +374,7 @@ app.post('/api/auth/register', async (req, res) => {
 });
 
 // Public route: Login
-app.post('/api/auth/login', async (req, res) => {
+app.post('/api/auth/login', rateLimitLogin, async (req, res) => {
   try {
     const { phone_or_email, password } = req.body || {};
     const identifier = String(phone_or_email || '').trim().toLowerCase();
@@ -355,7 +403,7 @@ app.post('/api/auth/login', async (req, res) => {
       sub: user.id,
       role: user.role,
       storeId: user.store_id || null,
-      isActive: true,
+      tv: user.token_version,
     });
 
     return res.json({ token, user: sanitizeUser(user) });
@@ -366,39 +414,58 @@ app.post('/api/auth/login', async (req, res) => {
 });
 
 // Auth middleware for all protected /api routes
-function attachActor(req, res, next) {
-  const authHeader = req.header('authorization') || '';
-  if (authHeader.startsWith('Bearer ')) {
-    const token = authHeader.slice(7).trim();
-    const payload = verifyJwt(token);
-    if (!payload) {
-      return res.status(401).json({ error: 'رمز الدخول (JWT) غير صالح أو منتهي الصلاحية.' });
-    }
-    if (payload.isActive === false) {
-      return res.status(403).json({ error: 'الحساب موقوف حالياً ولا يسمح بتنفيذ الطلب.' });
-    }
-    req.actor = {
-      id: payload.sub || payload.id || 'actor_unknown',
-      role: String(payload.role || 'user').toLowerCase(),
-      storeId: payload.storeId || null,
-      isActive: true,
-    };
-    return next();
-  }
+async function attachActor(req, res, next) {
+  try {
+    const authHeader = req.header('authorization') || '';
+    if (authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice(7).trim();
+      const payload = verifyJwt(token);
+      if (!payload || !payload.sub) {
+        return res.status(401).json({ error: 'رمز الدخول (JWT) غير صالح أو منتهي الصلاحية.' });
+      }
 
-  if (ALLOW_DEV_HEADERS) {
-    const role = (req.header('x-user-role') || 'user').toLowerCase();
-    const storeId = req.header('x-store-id') || null;
-    const userId = req.header('x-user-id') || 'actor_dev';
-    const isActive = (req.header('x-user-active') || 'true').toLowerCase() !== 'false';
-    if (!isActive) {
-      return res.status(403).json({ error: 'الحساب موقوف حالياً ولا يسمح بتنفيذ الطلب.' });
-    }
-    req.actor = { id: userId, role, storeId, isActive };
-    return next();
-  }
+      const found = await pool.query(
+        'SELECT id, role, store_id, is_active, token_version FROM users WHERE id = $1 LIMIT 1',
+        [String(payload.sub)]
+      );
+      if (found.rows.length === 0) {
+        return res.status(401).json({ error: 'المستخدم غير موجود.' });
+      }
 
-  return res.status(401).json({ error: 'يجب تسجيل الدخول وتمرير رمز Bearer JWT.' });
+      const dbUser = found.rows[0];
+      if (!dbUser.is_active) {
+        return res.status(403).json({ error: 'الحساب موقوف حالياً ولا يسمح بتنفيذ الطلب.' });
+      }
+      if (typeof payload.tv === 'number' && Number(dbUser.token_version || 0) !== payload.tv) {
+        return res.status(401).json({ error: 'تم إبطال الجلسة. يرجى إعادة تسجيل الدخول.' });
+      }
+
+      req.actor = {
+        id: String(dbUser.id),
+        role: String(dbUser.role || 'customer').toLowerCase(),
+        storeId: dbUser.store_id || null,
+        isActive: true,
+      };
+      return next();
+    }
+
+    if (ALLOW_DEV_HEADERS) {
+      const role = (req.header('x-user-role') || 'user').toLowerCase();
+      const storeId = req.header('x-store-id') || null;
+      const userId = req.header('x-user-id') || 'actor_dev';
+      const isActive = (req.header('x-user-active') || 'true').toLowerCase() !== 'false';
+      if (!isActive) {
+        return res.status(403).json({ error: 'الحساب موقوف حالياً ولا يسمح بتنفيذ الطلب.' });
+      }
+      req.actor = { id: userId, role, storeId, isActive };
+      return next();
+    }
+
+    return res.status(401).json({ error: 'يجب تسجيل الدخول وتمرير رمز Bearer JWT.' });
+  } catch (err) {
+    console.error('Auth middleware error:', err);
+    return res.status(401).json({ error: 'فشل التحقق من الهوية.' });
+  }
 }
 
 function isSuperAdmin(actor) {
@@ -411,15 +478,18 @@ function isAdminOrAbove(actor) {
 
 app.use('/api', attachActor);
 
-// 1) Bootstrap workspace data filtered by role
+// 1) Bootstrap workspace data filtered by role & ownership
 app.get('/api/workspace/bootstrap', async (req, res) => {
   try {
-    const { role, storeId } = req.actor;
+    const { id, role, storeId } = req.actor;
+    const privileged = isAdminOrAbove(req.actor) || role === 'supervisor';
 
     const storesRes =
       role === 'store'
         ? await pool.query('SELECT * FROM stores WHERE id = $1 ORDER BY updated_at DESC', [storeId])
-        : await pool.query('SELECT * FROM stores ORDER BY updated_at DESC');
+        : privileged
+        ? await pool.query('SELECT * FROM stores ORDER BY updated_at DESC')
+        : await pool.query('SELECT * FROM stores WHERE is_active = TRUE ORDER BY updated_at DESC');
 
     const usersRes = isAdminOrAbove(req.actor)
       ? await pool.query('SELECT * FROM users ORDER BY updated_at DESC')
@@ -428,9 +498,13 @@ app.get('/api/workspace/bootstrap', async (req, res) => {
     const ordersRes =
       role === 'store'
         ? await pool.query('SELECT * FROM orders WHERE store_id = $1 ORDER BY created_at DESC', [storeId])
-        : await pool.query('SELECT * FROM orders ORDER BY created_at DESC');
+        : privileged
+        ? await pool.query('SELECT * FROM orders ORDER BY created_at DESC')
+        : await pool.query('SELECT * FROM orders WHERE requester_id = $1 ORDER BY created_at DESC', [id]);
 
-    const studiesRes = await pool.query('SELECT * FROM studies ORDER BY created_at DESC');
+    const studiesRes = privileged
+      ? await pool.query('SELECT * FROM studies ORDER BY created_at DESC')
+      : await pool.query('SELECT * FROM studies WHERE created_by = $1 ORDER BY created_at DESC', [id]);
 
     res.json({
       users: usersRes.rows.map((r) => sanitizeUser(mapUserRow(r))),
@@ -493,6 +567,8 @@ app.post('/api/admin/users/upsert', async (req, res) => {
         ? existing.is_active
         : true;
 
+    const bumpTokenVersion = existing && existing.is_active && !isActive ? 1 : 0;
+
     const storeId =
       incoming.store_id !== undefined
         ? incoming.store_id
@@ -501,14 +577,15 @@ app.post('/api/admin/users/upsert', async (req, res) => {
         : existing?.store_id || null;
 
     const upserted = await pool.query(
-      `INSERT INTO users (id, name, phone_or_email, password_hash, role, is_active, permissions, store_id, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, NOW())
+      `INSERT INTO users (id, name, phone_or_email, password_hash, role, is_active, token_version, permissions, store_id, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, 0, $7::jsonb, $8, NOW())
        ON CONFLICT (id) DO UPDATE SET
          name = EXCLUDED.name,
          phone_or_email = EXCLUDED.phone_or_email,
          password_hash = CASE WHEN EXCLUDED.password_hash <> '' THEN EXCLUDED.password_hash ELSE users.password_hash END,
          role = EXCLUDED.role,
          is_active = EXCLUDED.is_active,
+         token_version = users.token_version + $9,
          permissions = EXCLUDED.permissions,
          store_id = EXCLUDED.store_id,
          updated_at = NOW()
@@ -522,6 +599,7 @@ app.post('/api/admin/users/upsert', async (req, res) => {
         isActive,
         JSON.stringify(permissions),
         storeId,
+        bumpTokenVersion,
       ]
     );
 
@@ -633,6 +711,17 @@ app.post('/api/stores/:storeId/products', async (req, res) => {
       return res.status(400).json({ error: 'معرّف واسم المنتج مطلوبان.' });
     }
 
+    // Prevent product hijacking across different stores
+    const existingProd = await pool.query(
+      'SELECT store_id FROM store_products WHERE id = $1 LIMIT 1',
+      [String(product.id)]
+    );
+    if (existingProd.rows.length > 0 && existingProd.rows[0].store_id !== targetStoreId) {
+      return res.status(409).json({
+        error: 'معرّف المنتج مستخدم في متجر آخر ولا يمكن نقله.',
+      });
+    }
+
     const upserted = await pool.query(
       `INSERT INTO store_products (id, store_id, name, category, price, stock, is_active, updated_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
@@ -665,11 +754,16 @@ app.post('/api/stores/:storeId/products', async (req, res) => {
 // 5) Orders (Invoices)
 app.get('/api/orders', async (req, res) => {
   try {
-    const { role, storeId } = req.actor;
+    const { id, role, storeId } = req.actor;
+    const privileged = isAdminOrAbove(req.actor) || role === 'supervisor';
+
     const result =
       role === 'store'
         ? await pool.query('SELECT * FROM orders WHERE store_id = $1 ORDER BY created_at DESC', [storeId])
-        : await pool.query('SELECT * FROM orders ORDER BY created_at DESC');
+        : privileged
+        ? await pool.query('SELECT * FROM orders ORDER BY created_at DESC')
+        : await pool.query('SELECT * FROM orders WHERE requester_id = $1 ORDER BY created_at DESC', [id]);
+
     res.json({ orders: result.rows.map(mapOrderRow) });
   } catch (err) {
     console.error('Get orders error:', err);
@@ -685,16 +779,39 @@ app.post('/api/orders', async (req, res) => {
       return res.status(400).json({ error: 'بيانات الطلب غير مكتملة (id و store_id مطلوبان).' });
     }
 
+    const privileged = isAdminOrAbove(req.actor) || req.actor.role === 'supervisor';
     if (req.actor.role === 'store' && storeId !== req.actor.storeId) {
       return res.status(403).json({ error: 'لا يمكنك تعديل طلبات متجر آخر.' });
     }
 
-    const existing = await pool.query('SELECT id FROM orders WHERE id = $1 LIMIT 1', [order.id]);
-    const isNew = existing.rows.length === 0;
+    const existingRes = await pool.query('SELECT * FROM orders WHERE id = $1 LIMIT 1', [String(order.id)]);
+    const existing = existingRes.rows[0] || null;
+    const isNew = !existing;
+
+    if (!isNew && !privileged) {
+      const isOwner = existing.requester_id === req.actor.id;
+      const isStoreOwner = req.actor.role === 'store' && existing.store_id === req.actor.storeId;
+      if (!isOwner && !isStoreOwner) {
+        return res.status(403).json({ error: 'لا تملك صلاحية تعديل هذا الطلب.' });
+      }
+    }
+
+    const requestedStatus = String(order.status || 'pending');
+    const allowedStatuses = ['pending', 'confirmed', 'completed', 'cancelled'];
+    const safeStatus = allowedStatuses.includes(requestedStatus) ? requestedStatus : 'pending';
+    const finalStatus =
+      !privileged && isNew && safeStatus === 'completed'
+        ? 'pending'
+        : !privileged && existing
+        ? existing.status
+        : safeStatus;
+
+    const requesterId = isNew ? req.actor.id : existing.requester_id || req.actor.id;
+    const totalAmount = Math.max(0, Number(order.total_amount ?? order.totalAmount ?? 0));
 
     const upserted = await pool.query(
-      `INSERT INTO orders (id, store_id, store_name, requester_name, linked_study_id, total_amount, status, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8::timestamptz, NOW()))
+      `INSERT INTO orders (id, store_id, store_name, requester_id, requester_name, linked_study_id, total_amount, status, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9::timestamptz, NOW()))
        ON CONFLICT (id) DO UPDATE SET
          store_id = EXCLUDED.store_id,
          store_name = EXCLUDED.store_name,
@@ -707,10 +824,11 @@ app.post('/api/orders', async (req, res) => {
         String(order.id),
         String(storeId),
         String(order.store_name || order.storeName || 'متجر'),
+        requesterId,
         String(order.requester_name || order.requesterName || 'عميل'),
         order.linked_study_id || order.linkedStudyId || null,
-        Number(order.total_amount ?? order.totalAmount ?? 0),
-        String(order.status || 'pending'),
+        totalAmount,
+        finalStatus,
         order.created_at || null,
       ]
     );
@@ -730,9 +848,12 @@ app.post('/api/orders', async (req, res) => {
 });
 
 // 6) Studies
-app.get('/api/studies', async (_req, res) => {
+app.get('/api/studies', async (req, res) => {
   try {
-    const result = await pool.query('SELECT * FROM studies ORDER BY created_at DESC');
+    const privileged = isAdminOrAbove(req.actor) || req.actor.role === 'supervisor';
+    const result = privileged
+      ? await pool.query('SELECT * FROM studies ORDER BY created_at DESC')
+      : await pool.query('SELECT * FROM studies WHERE created_by = $1 ORDER BY created_at DESC', [req.actor.id]);
     res.json({ studies: result.rows.map(mapStudyRow) });
   } catch (err) {
     console.error('Get studies error:', err);
@@ -745,6 +866,12 @@ app.post('/api/studies', async (req, res) => {
     const study = req.body || {};
     if (!study.id) {
       return res.status(400).json({ error: 'معرّف الدراسة (id) مطلوب.' });
+    }
+
+    const existingRes = await pool.query('SELECT created_by FROM studies WHERE id = $1 LIMIT 1', [String(study.id)]);
+    const privileged = isAdminOrAbove(req.actor) || req.actor.role === 'supervisor';
+    if (existingRes.rows.length > 0 && !privileged && existingRes.rows[0].created_by !== req.actor.id) {
+      return res.status(403).json({ error: 'لا تملك صلاحية تعديل هذه الدراسة.' });
     }
 
     const upserted = await pool.query(
@@ -760,9 +887,9 @@ app.post('/api/studies', async (req, res) => {
         String(study.id),
         String(study.title || 'دراسة منظومة شمسية'),
         String(study.study_type || study.studyType || 'solar'),
-        Number(study.estimated_total ?? study.estimatedTotal ?? 0),
+        Math.max(0, Number(study.estimated_total ?? study.estimatedTotal ?? 0)),
         String(study.notes || ''),
-        study.created_by || req.actor.id,
+        existingRes.rows.length > 0 ? existingRes.rows[0].created_by : req.actor.id,
         study.created_at || null,
       ]
     );
@@ -858,8 +985,8 @@ app.post('/api/workspace/sync', async (req, res) => {
         const storeId = o?.store_id || o?.storeId;
         if (!o || !o.id || !storeId) continue;
         await client.query(
-          `INSERT INTO orders (id, store_id, store_name, requester_name, linked_study_id, total_amount, status, created_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8::timestamptz, NOW()))
+          `INSERT INTO orders (id, store_id, store_name, requester_id, requester_name, linked_study_id, total_amount, status, created_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9::timestamptz, NOW()))
            ON CONFLICT (id) DO UPDATE SET
              store_id = EXCLUDED.store_id,
              store_name = EXCLUDED.store_name,
@@ -871,6 +998,7 @@ app.post('/api/workspace/sync', async (req, res) => {
             String(o.id),
             String(storeId),
             String(o.store_name || o.storeName || 'متجر'),
+            o.requester_id || req.actor.id,
             String(o.requester_name || o.requesterName || 'عميل'),
             o.linked_study_id || o.linkedStudyId || null,
             Number(o.total_amount ?? o.totalAmount ?? 0),
