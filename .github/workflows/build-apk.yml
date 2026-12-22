@@ -1,9 +1,6 @@
 name: Build Sam Energy Admin APK
 
 on:
-  push:
-    branches:
-      - "main"
   workflow_dispatch:
 
 jobs:
@@ -48,6 +45,7 @@ jobs:
               text = re.sub(r'(android\s*\{)', r'\1\n    ndkVersion = "28.2.13676358"', text, count=1)
           p.write_text(text, encoding="utf-8")
           PY
+
       - name: Build release APK
         run: flutter build apk --release
 
@@ -57,3 +55,4 @@ jobs:
           name: sam-energy-admin-apk
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
+
