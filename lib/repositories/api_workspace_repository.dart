@@ -5,21 +5,25 @@ import '../models/admin_user_model.dart';
 import '../models/order_model.dart';
 import '../models/project_study_model.dart';
 import '../models/store_model.dart';
+import '../services/secure_token_storage.dart';
 import 'workspace_repository.dart';
 
 class ApiWorkspaceRepository implements WorkspaceRepository {
   final String baseUrl;
   String? authToken;
   final Duration timeout;
+  final SecureTokenStorage _tokenStorage;
 
   ApiWorkspaceRepository({
     required this.baseUrl,
     this.authToken,
-    this.timeout = const Duration(seconds: 20),
-  });
+    this.timeout = const Duration(seconds: 60),
+    SecureTokenStorage? tokenStorage,
+  }) : _tokenStorage = tokenStorage ?? SecureTokenStorage();
 
-  void clearToken() {
+  Future<void> clearToken() async {
     authToken = null;
+    await _tokenStorage.clearToken();
   }
 
   Uri _buildUri(String path) {
@@ -101,6 +105,9 @@ class ApiWorkspaceRepository implements WorkspaceRepository {
 
       if (response.statusCode < 200 || response.statusCode >= 300) {
         debugPrint('[API] $method $path -> ${response.statusCode}: $responseBody');
+        if (response.statusCode == 401) {
+          await clearToken();
+        }
         throw HttpException(
           _friendlyHttpError(response.statusCode, responseBody),
           uri: uri,
@@ -167,6 +174,7 @@ class ApiWorkspaceRepository implements WorkspaceRepository {
     final token = (data['token'] ?? data['accessToken'] ?? '').toString().trim();
     if (token.isNotEmpty) {
       authToken = token;
+      await _tokenStorage.writeToken(token);
       debugPrint('[AUTH] Token received (length=${token.length})');
     } else {
       debugPrint('[AUTH] WARNING: No token in login response');
