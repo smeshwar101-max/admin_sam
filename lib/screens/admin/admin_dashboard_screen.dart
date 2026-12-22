@@ -8,6 +8,7 @@ import '../../models/store_model.dart';
 import '../../services/sam_calculator_bridge.dart';
 import '../../widgets/sam_brand_logo.dart';
 import '../store_catalog_management_screen.dart';
+import 'widgets/bootstrap_diagnostics_banner.dart';
 import 'widgets/store_form_dialog.dart';
 import 'widgets/user_permission_dialog.dart';
 
@@ -587,6 +588,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        BootstrapDiagnosticsBanner(controller: widget.controller),
         Card(
           child: Padding(
             padding: const EdgeInsets.all(14),
