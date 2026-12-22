@@ -239,13 +239,21 @@ class ApiWorkspaceRepository implements WorkspaceRepository {
     }
 
     final users = _safeParseList(data['users'], _userFromJson, 'users');
-    final stores = _safeParseList(data['stores'], StoreModel.fromJson, 'stores');
+    final rawParsedStores =
+        _safeParseList(data['stores'], StoreModel.fromJson, 'stores');
+    final stores = rawParsedStores.where((s) {
+      final valid = s.id.trim().isNotEmpty;
+      if (!valid) {
+        debugPrint('[BOOTSTRAP] Dropped store with empty id: name="${s.name}"');
+      }
+      return valid;
+    }).toList();
     final orders = _safeParseList(data['orders'], OrderModel.fromJson, 'orders');
     final studies =
         _safeParseList(data['studies'], ProjectStudyModel.fromJson, 'studies');
 
     debugPrint(
-      '[BOOTSTRAP] users=${users.length}, stores=${stores.length}, orders=${orders.length}, studies=${studies.length}',
+      '[BOOTSTRAP] users=${users.length}, stores=${stores.length}/${rawParsedStores.length}, orders=${orders.length}, studies=${studies.length}',
     );
 
     return WorkspaceSnapshot(
@@ -302,12 +310,14 @@ class ApiWorkspaceRepository implements WorkspaceRepository {
 
   @override
   Future<void> syncAll(WorkspaceSnapshot snapshot) async {
+    final validStores =
+        snapshot.stores.where((s) => s.id.trim().isNotEmpty).toList();
     await _request(
       method: 'POST',
       path: '/api/workspace/sync',
       body: {
         'users': snapshot.users.map(_userToJson).toList(),
-        'stores': snapshot.stores.map((s) => s.toJson()).toList(),
+        'stores': validStores.map((s) => s.toJson()).toList(),
         'orders': snapshot.orders.map((o) => o.toJson()).toList(),
         'studies': snapshot.studies.map((st) => st.toJson()).toList(),
       },
@@ -316,11 +326,12 @@ class ApiWorkspaceRepository implements WorkspaceRepository {
 
   @override
   Future<void> syncStores(List<StoreModel> stores) async {
+    final validStores = stores.where((s) => s.id.trim().isNotEmpty).toList();
     await _request(
       method: 'POST',
       path: '/api/workspace/sync',
       body: {
-        'stores': stores.map((s) => s.toJson()).toList(),
+        'stores': validStores.map((s) => s.toJson()).toList(),
       },
     );
   }
