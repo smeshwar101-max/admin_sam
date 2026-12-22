@@ -1,18 +1,22 @@
 import 'package:flutter/material.dart';
 import '../../controllers/app_workspace_controller.dart';
+import '../../models/audit_log_entry.dart';
 import '../../repositories/api_workspace_repository.dart';
+import '../../services/audit_log_service.dart';
 import '../../widgets/bootstrap_debug_helper.dart';
 import '../../widgets/sam_brand_logo.dart';
 
 class AdminLoginScreen extends StatefulWidget {
   final AppWorkspaceController controller;
   final ApiWorkspaceRepository apiRepository;
+  final AuditLogService? auditService;
   final VoidCallback onLoginSuccess;
 
   const AdminLoginScreen({
     super.key,
     required this.controller,
     required this.apiRepository,
+    this.auditService,
     required this.onLoginSuccess,
   });
 
@@ -37,6 +41,8 @@ class _AdminLoginScreenState extends State<AdminLoginScreen> {
 
   Future<void> _submit() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
+    final identifier = _identifierCtrl.text.trim();
+
     setState(() {
       _isSubmitting = true;
       _errorMessage = null;
@@ -44,7 +50,7 @@ class _AdminLoginScreenState extends State<AdminLoginScreen> {
 
     try {
       final user = await widget.apiRepository.loginWithCredentials(
-        phoneOrEmail: _identifierCtrl.text.trim(),
+        phoneOrEmail: identifier,
         password: _passwordCtrl.text,
       );
 
@@ -66,9 +72,22 @@ class _AdminLoginScreenState extends State<AdminLoginScreen> {
       if (!mounted) return;
       widget.onLoginSuccess();
     } catch (e) {
+      final cleanError = e.toString().replaceFirst('HttpException: ', '');
+
+      await widget.auditService?.record(
+        appName: 'admin_sam',
+        actorId: identifier.isEmpty ? 'unknown' : identifier,
+        actorName: identifier.isEmpty ? 'مستخدم غير معروف' : identifier,
+        actorRole: 'unauthenticated',
+        actionType: AuditActionType.loginFailed,
+        summary: 'فشل تسجيل الدخول للحساب ($identifier): $cleanError',
+        targetId: identifier.isEmpty ? null : identifier,
+        success: false,
+      );
+
       if (!mounted) return;
       setState(() {
-        _errorMessage = e.toString().replaceFirst('HttpException: ', '');
+        _errorMessage = cleanError;
       });
     } finally {
       if (mounted) {
