@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL DEFAULT '',
   role VARCHAR(32) NOT NULL CHECK (role IN ('super_admin', 'admin', 'supervisor', 'store', 'user', 'customer')),
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  token_version INTEGER NOT NULL DEFAULT 0,
   permissions JSONB NOT NULL DEFAULT '[]'::jsonb,
   store_id VARCHAR(64) REFERENCES stores(id) ON DELETE SET NULL,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -49,13 +50,20 @@ CREATE TABLE IF NOT EXISTS studies (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE INDEX IF NOT EXISTS idx_studies_created_by ON studies(created_by);
+
 CREATE TABLE IF NOT EXISTS orders (
   id VARCHAR(64) PRIMARY KEY,
   store_id VARCHAR(64) NOT NULL REFERENCES stores(id) ON DELETE RESTRICT,
   store_name VARCHAR(160) NOT NULL,
+  requester_id VARCHAR(64) REFERENCES users(id) ON DELETE SET NULL,
   requester_name VARCHAR(160) NOT NULL,
   linked_study_id VARCHAR(64) REFERENCES studies(id) ON DELETE SET NULL,
   total_amount NUMERIC(14, 2) NOT NULL DEFAULT 0,
   status VARCHAR(32) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed', 'completed', 'cancelled')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE INDEX IF NOT EXISTS idx_orders_store_id ON orders(store_id);
+CREATE INDEX IF NOT EXISTS idx_orders_requester_id ON orders(requester_id);
+
