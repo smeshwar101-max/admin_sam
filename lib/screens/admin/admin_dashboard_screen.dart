@@ -2,23 +2,28 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import '../../controllers/app_workspace_controller.dart';
 import '../../models/admin_user_model.dart';
+import '../../models/audit_log_entry.dart';
 import '../../models/order_model.dart';
 import '../../models/project_study_model.dart';
 import '../../models/store_model.dart';
+import '../../services/audit_log_service.dart';
 import '../../services/sam_calculator_bridge.dart';
 import '../../widgets/sam_brand_logo.dart';
 import '../store_catalog_management_screen.dart';
+import 'audit_log_screen.dart';
 import 'widgets/bootstrap_diagnostics_banner.dart';
 import 'widgets/store_form_dialog.dart';
 import 'widgets/user_permission_dialog.dart';
 
 class AdminDashboardScreen extends StatefulWidget {
   final AppWorkspaceController controller;
+  final AuditLogService? auditService;
   final VoidCallback? onLogout;
 
   const AdminDashboardScreen({
     super.key,
     required this.controller,
+    this.auditService,
     this.onLogout,
   });
 
@@ -55,6 +60,40 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     _storeSearchController.dispose();
     _orderSearchController.dispose();
     super.dispose();
+  }
+
+  Future<void> _logAudit({
+    required AuditActionType actionType,
+    required String summary,
+    String? targetId,
+    bool success = true,
+  }) async {
+    final service = widget.auditService;
+    if (service == null) return;
+    final admin = widget.controller.currentAdmin;
+    await service.record(
+      appName: 'admin_sam',
+      actorId: admin?.id ?? 'unknown',
+      actorName: admin?.name ?? 'مستخدم غير معروف',
+      actorRole: admin?.role ?? 'unknown',
+      actionType: actionType,
+      summary: summary,
+      targetId: targetId,
+      success: success,
+    );
+  }
+
+  void _openAuditLogScreen() {
+    final service = widget.auditService;
+    if (service == null) {
+      _showMessage('خدمة سجل العمليات غير مفعلة حالياً.');
+      return;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => AuditLogScreen(auditService: service),
+      ),
+    );
   }
 
   void _showMessage(String message) {
@@ -119,8 +158,21 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
       if (!saved) {
         _showControllerErrorIfAny('تعذّر تحديث صلاحيات المستخدم.');
+        await _logAudit(
+          actionType: AuditActionType.userPermissionsUpdated,
+          summary: 'فشل تحديث صلاحيات ${updatedUser.name}.',
+          targetId: updatedUser.id,
+          success: false,
+        );
       } else {
         _showMessage('تم تحديث بيانات وصلاحيات ${updatedUser.name}.');
+        await _logAudit(
+          actionType: AuditActionType.userPermissionsUpdated,
+          summary:
+              'تحديث دور ${updatedUser.name} إلى ${updatedUser.role} (نشط: ${updatedUser.isActive}).',
+          targetId: updatedUser.id,
+          success: true,
+        );
       }
     }
   }
@@ -272,11 +324,24 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                           if (mounted) {
                             _showMessage('تم إنشاء حساب ${newUser.name}.');
                           }
+                          await _logAudit(
+                            actionType: AuditActionType.userCreated,
+                            summary:
+                                'إنشاء حساب ${newUser.name} بدور ${newUser.role}.',
+                            targetId: newUser.id,
+                            success: true,
+                          );
                         } catch (e) {
                           setModalState(() => isSaving = false);
                           if (mounted) {
                             _showMessage('تعذّر إنشاء الحساب: $e');
                           }
+                          await _logAudit(
+                            actionType: AuditActionType.userCreated,
+                            summary: 'فشل إنشاء حساب ${newUser.name}: $e',
+                            targetId: newUser.id,
+                            success: false,
+                          );
                         }
                       },
                 child: isSaving
@@ -324,9 +389,23 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       final ok = widget.controller.addOrUpdateStore(result);
       if (!ok) {
         _showControllerErrorIfAny('تعذّر حفظ بيانات المتجر.');
+        await _logAudit(
+          actionType: AuditActionType.storeSaved,
+          summary: 'فشل حفظ المتجر ${result.name}.',
+          targetId: result.id,
+          success: false,
+        );
       } else {
         _showMessage(
           isEditing ? 'تم تحديث بيانات المتجر.' : 'تمت إضافة المتجر بنجاح.',
+        );
+        await _logAudit(
+          actionType: AuditActionType.storeSaved,
+          summary: isEditing
+              ? 'تحديث بيانات المتجر: ${result.name}.'
+              : 'إضافة متجر جديد: ${result.name}.',
+          targetId: result.id,
+          success: true,
         );
       }
     }
@@ -445,8 +524,20 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
       if (study == null) {
         _showControllerErrorIfAny('تعذّر حفظ الدراسة.');
+        await _logAudit(
+          actionType: AuditActionType.studySaved,
+          summary: 'فشل حفظ دراسة جديدة.',
+          success: false,
+        );
       } else {
         _showMessage('تم حفظ الدراسة: ${study.title}');
+        await _logAudit(
+          actionType: AuditActionType.studySaved,
+          summary:
+              'حفظ دراسة ${study.title} (${study.studyType}) بتقدير ${study.estimatedTotal.toStringAsFixed(0)}.',
+          targetId: study.id,
+          success: true,
+        );
       }
     }
 
@@ -547,8 +638,21 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
       if (order == null) {
         _showControllerErrorIfAny('تعذّر إرسال فاتورة الشراء.');
+        await _logAudit(
+          actionType: AuditActionType.orderCreated,
+          summary: 'فشل إرسال فاتورة للمتجر ${store.name}.',
+          targetId: store.id,
+          success: false,
+        );
       } else {
         _showMessage('تم إرسال الفاتورة بنجاح (#${order.id}).');
+        await _logAudit(
+          actionType: AuditActionType.orderCreated,
+          summary:
+              'إرسال فاتورة للمتجر ${store.name} بقيمة ${order.totalAmount.toStringAsFixed(0)}.',
+          targetId: order.id,
+          success: true,
+        );
       }
     }
 
@@ -559,8 +663,18 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     try {
       await widget.controller.exportDatabaseBackup();
       _showMessage('تم تصدير النسخة الاحتياطية بنجاح.');
+      await _logAudit(
+        actionType: AuditActionType.backupExported,
+        summary: 'تصدير نسخة احتياطية SQLite.',
+        success: true,
+      );
     } catch (e) {
       _showMessage('تعذر تصدير النسخة الاحتياطية: $e');
+      await _logAudit(
+        actionType: AuditActionType.backupExported,
+        summary: 'فشل تصدير النسخة الاحتياطية: $e',
+        success: false,
+      );
     }
   }
 
@@ -574,8 +688,18 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
       await widget.controller.restoreBackupAndReload(path);
       _showMessage('تمت استعادة النسخة الاحتياطية وتحديث البيانات.');
+      await _logAudit(
+        actionType: AuditActionType.backupRestored,
+        summary: 'استعادة نسخة احتياطية وتحديث البيانات.',
+        success: true,
+      );
     } catch (e) {
       _showMessage('تعذر استعادة النسخة الاحتياطية: $e');
+      await _logAudit(
+        actionType: AuditActionType.backupRestored,
+        summary: 'فشل استعادة النسخة الاحتياطية: $e',
+        success: false,
+      );
     }
   }
 
@@ -637,6 +761,15 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           icon: const Icon(Icons.receipt_long_outlined),
           label: const Text('إرسال فاتورة شراء جديدة'),
         ),
+        if (widget.auditService != null &&
+            widget.controller.canManageUsers()) ...[
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: _openAuditLogScreen,
+            icon: const Icon(Icons.history),
+            label: const Text('سجل العمليات (Audit Log)'),
+          ),
+        ],
         if (widget.controller.canManageUsers()) ...[
           const SizedBox(height: 16),
           OutlinedButton.icon(
@@ -1023,6 +1156,13 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             appBar: AppBar(
               title: const Text('منصة إدارة سام - Sam Energy'),
               actions: [
+                if (widget.auditService != null &&
+                    widget.controller.canManageUsers())
+                  IconButton(
+                    icon: const Icon(Icons.history),
+                    tooltip: 'سجل العمليات',
+                    onPressed: _openAuditLogScreen,
+                  ),
                 if (widget.controller.lastError != null)
                   IconButton(
                     icon: const Icon(Icons.error_outline, color: Colors.amber),
