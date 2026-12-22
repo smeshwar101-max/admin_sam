@@ -6,7 +6,7 @@ import 'models/audit_log_entry.dart';
 import 'repositories/api_workspace_repository.dart';
 import 'repositories/sqlite_workspace_repository.dart';
 import 'screens/admin/admin_dashboard_screen.dart';
-import 'screens/admin_login_screen.dart';
+import 'screens/admin/admin_login_screen.dart';
 import 'services/audit_log_service.dart';
 import 'services/secure_token_storage.dart';
 import 'theme/sam_energy_theme.dart';
