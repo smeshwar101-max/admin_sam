@@ -67,3 +67,24 @@ CREATE TABLE IF NOT EXISTS orders (
 CREATE INDEX IF NOT EXISTS idx_orders_store_id ON orders(store_id);
 CREATE INDEX IF NOT EXISTS idx_orders_requester_id ON orders(requester_id);
 
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id VARCHAR(80) PRIMARY KEY,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  app_name VARCHAR(40) NOT NULL,
+  actor_id VARCHAR(64) NOT NULL,
+  actor_name VARCHAR(160) NOT NULL,
+  actor_role VARCHAR(32) NOT NULL,
+  action_type VARCHAR(64) NOT NULL,
+  summary TEXT NOT NULL,
+  target_id VARCHAR(120),
+  success BOOLEAN NOT NULL DEFAULT TRUE
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at
+  ON audit_logs (created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_audit_logs_app_created
+  ON audit_logs (app_name, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_audit_logs_actor_id
+  ON audit_logs (actor_id);

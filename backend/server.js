@@ -201,6 +201,59 @@ function mapOrderRow(row) {
   };
 }
 
+function mapAuditLogRow(row) {
+  return {
+    id: row.id,
+    timestamp: row.created_at,
+    app_name: row.app_name,
+    actor_id: row.actor_id,
+    actor_name: row.actor_name,
+    actor_role: row.actor_role,
+    action_type: row.action_type,
+    summary: row.summary,
+    target_id: row.target_id || null,
+    success: Boolean(row.success),
+  };
+}
+
+async function recordAuditLog({
+  appName,
+  actorId,
+  actorName,
+  actorRole,
+  actionType,
+  summary,
+  targetId = null,
+  success = true,
+  timestamp = null,
+}) {
+  const id = `log_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  const createdAt =
+    timestamp && !Number.isNaN(Date.parse(timestamp))
+      ? new Date(timestamp).toISOString()
+      : new Date().toISOString();
+
+  const res = await pool.query(
+    `INSERT INTO audit_logs
+       (id, created_at, app_name, actor_id, actor_name, actor_role, action_type, summary, target_id, success)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+     RETURNING *`,
+    [
+      id,
+      createdAt,
+      String(appName || 'backend').slice(0, 40),
+      String(actorId || 'unknown').slice(0, 64),
+      String(actorName || 'مستخدم غير معروف').slice(0, 160),
+      String(actorRole || 'unknown').slice(0, 32),
+      String(actionType || 'event').slice(0, 64),
+      String(summary || '').slice(0, 500),
+      targetId ? String(targetId).slice(0, 120) : null,
+      Boolean(success),
+    ]
+  );
+  return mapAuditLogRow(res.rows[0]);
+}
+
 async function initDatabase() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS stores (
@@ -252,6 +305,8 @@ async function initDatabase() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
 
+    CREATE INDEX IF NOT EXISTS idx_studies_created_by ON studies(created_by);
+
     CREATE TABLE IF NOT EXISTS orders (
       id VARCHAR(64) PRIMARY KEY,
       store_id VARCHAR(64) NOT NULL REFERENCES stores(id) ON DELETE RESTRICT,
@@ -263,6 +318,26 @@ async function initDatabase() {
       status VARCHAR(32) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed', 'completed', 'cancelled')),
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+
+    CREATE INDEX IF NOT EXISTS idx_orders_store_id ON orders(store_id);
+    CREATE INDEX IF NOT EXISTS idx_orders_requester_id ON orders(requester_id);
+
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id VARCHAR(80) PRIMARY KEY,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      app_name VARCHAR(40) NOT NULL,
+      actor_id VARCHAR(64) NOT NULL,
+      actor_name VARCHAR(160) NOT NULL,
+      actor_role VARCHAR(32) NOT NULL,
+      action_type VARCHAR(64) NOT NULL,
+      summary TEXT NOT NULL,
+      target_id VARCHAR(120),
+      success BOOLEAN NOT NULL DEFAULT TRUE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_app_created ON audit_logs(app_name, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_actor_id ON audit_logs(actor_id);
   `);
 
   await pool.query(`
@@ -363,6 +438,19 @@ app.post('/api/auth/register', rateLimitLogin, async (req, res) => {
       tv: user.token_version,
     });
 
+    try {
+      await recordAuditLog({
+        appName: 'sam_calculator',
+        actorId: user.id,
+        actorName: user.name,
+        actorRole: user.role,
+        actionType: 'registerSuccess',
+        summary: `إنشاء حساب جديد (${user.phone_or_email}).`,
+        targetId: user.id,
+        success: true,
+      });
+    } catch (_) {}
+
     return res.status(201).json({
       token,
       user: sanitizeUser(user),
@@ -387,15 +475,51 @@ app.post('/api/auth/login', rateLimitLogin, async (req, res) => {
       [identifier]
     );
     if (result.rows.length === 0) {
+      try {
+        await recordAuditLog({
+          appName: 'backend',
+          actorId: identifier,
+          actorName: identifier,
+          actorRole: 'unauthenticated',
+          actionType: 'loginFailed',
+          summary: `محاولة دخول فاشلة لحساب غير موجود (${identifier}).`,
+          targetId: identifier,
+          success: false,
+        });
+      } catch (_) {}
       return res.status(401).json({ error: 'بيانات الدخول غير صحيحة.' });
     }
 
     const user = mapUserRow(result.rows[0]);
     if (!verifyPassword(String(password), user.password_hash)) {
+      try {
+        await recordAuditLog({
+          appName: 'backend',
+          actorId: user.id,
+          actorName: user.name,
+          actorRole: user.role,
+          actionType: 'loginFailed',
+          summary: `كلمة مرور غير صحيحة للحساب (${identifier}).`,
+          targetId: user.id,
+          success: false,
+        });
+      } catch (_) {}
       return res.status(401).json({ error: 'بيانات الدخول غير صحيحة.' });
     }
 
     if (!user.is_active) {
+      try {
+        await recordAuditLog({
+          appName: 'backend',
+          actorId: user.id,
+          actorName: user.name,
+          actorRole: user.role,
+          actionType: 'loginFailed',
+          summary: `محاولة دخول لحساب موقوف (${identifier}).`,
+          targetId: user.id,
+          success: false,
+        });
+      } catch (_) {}
       return res.status(403).json({ error: 'الحساب موقوف حالياً ولا يسمح بتسجيل الدخول.' });
     }
 
@@ -405,6 +529,19 @@ app.post('/api/auth/login', rateLimitLogin, async (req, res) => {
       storeId: user.store_id || null,
       tv: user.token_version,
     });
+
+    try {
+      await recordAuditLog({
+        appName: 'backend',
+        actorId: user.id,
+        actorName: user.name,
+        actorRole: user.role,
+        actionType: 'loginSuccess',
+        summary: `تسجيل دخول ناجح (${user.phone_or_email}).`,
+        targetId: user.id,
+        success: true,
+      });
+    } catch (_) {}
 
     return res.json({ token, user: sanitizeUser(user) });
   } catch (err) {
@@ -425,7 +562,7 @@ async function attachActor(req, res, next) {
       }
 
       const found = await pool.query(
-        'SELECT id, role, store_id, is_active, token_version FROM users WHERE id = $1 LIMIT 1',
+        'SELECT id, name, phone_or_email, role, store_id, is_active, token_version FROM users WHERE id = $1 LIMIT 1',
         [String(payload.sub)]
       );
       if (found.rows.length === 0) {
@@ -442,6 +579,7 @@ async function attachActor(req, res, next) {
 
       req.actor = {
         id: String(dbUser.id),
+        name: String(dbUser.name || dbUser.phone_or_email || 'مستخدم'),
         role: String(dbUser.role || 'customer').toLowerCase(),
         storeId: dbUser.store_id || null,
         isActive: true,
@@ -457,7 +595,7 @@ async function attachActor(req, res, next) {
       if (!isActive) {
         return res.status(403).json({ error: 'الحساب موقوف حالياً ولا يسمح بتنفيذ الطلب.' });
       }
-      req.actor = { id: userId, role, storeId, isActive };
+      req.actor = { id: userId, name: 'Dev Actor', role, storeId, isActive };
       return next();
     }
 
@@ -477,6 +615,59 @@ function isAdminOrAbove(actor) {
 }
 
 app.use('/api', attachActor);
+
+// 0) Audit logs (POST from admin_sam / sam_calculator, GET for super_admin / admin)
+app.post('/api/audit-logs', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const appName = String(body.app_name || body.appName || '').trim();
+    const actionType = String(body.action_type || body.actionType || '').trim();
+    const summary = String(body.summary || '').trim();
+
+    if (!appName || !actionType || !summary) {
+      return res.status(400).json({ error: 'حقول السجل مطلوبة (app_name, action_type, summary).' });
+    }
+
+    const entry = await recordAuditLog({
+      appName,
+      actorId: req.actor.id,
+      actorName: req.actor.name,
+      actorRole: req.actor.role,
+      actionType,
+      summary,
+      targetId: body.target_id || body.targetId || null,
+      success: body.success !== undefined ? Boolean(body.success) : true,
+      timestamp: body.timestamp || null,
+    });
+
+    return res.status(201).json({ ok: true, entry });
+  } catch (err) {
+    console.error('Audit log POST error:', err);
+    return res.status(500).json({ error: 'تعذر حفظ سجل العملية.' });
+  }
+});
+
+app.get('/api/audit-logs', async (req, res) => {
+  try {
+    if (!isAdminOrAbove(req.actor)) {
+      return res.status(403).json({ error: 'غير مصرح لك بقراءة سجل العمليات.' });
+    }
+
+    const limit = Math.min(Math.max(Number(req.query.limit) || 200, 1), 1000);
+    const appName = String(req.query.app_name || req.query.appName || '').trim();
+
+    const query = appName
+      ? 'SELECT * FROM audit_logs WHERE app_name = $1 ORDER BY created_at DESC LIMIT $2'
+      : 'SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT $1';
+    const params = appName ? [appName, limit] : [limit];
+
+    const result = await pool.query(query, params);
+    return res.json({ logs: result.rows.map(mapAuditLogRow) });
+  } catch (err) {
+    console.error('Audit log GET error:', err);
+    return res.status(500).json({ error: 'تعذر جلب سجل العمليات.' });
+  }
+});
 
 // 1) Bootstrap workspace data filtered by role & ownership
 app.get('/api/workspace/bootstrap', async (req, res) => {
@@ -711,7 +902,6 @@ app.post('/api/stores/:storeId/products', async (req, res) => {
       return res.status(400).json({ error: 'معرّف واسم المنتج مطلوبان.' });
     }
 
-    // Prevent product hijacking across different stores
     const existingProd = await pool.query(
       'SELECT store_id FROM store_products WHERE id = $1 LIMIT 1',
       [String(product.id)]
