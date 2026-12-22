@@ -1,3 +1,4 @@
+// المسار: admin_sam/lib/controllers/app_workspace_controller.dart
 import 'dart:collection';
 import 'package:flutter/foundation.dart';
 import '../models/admin_user_model.dart';
@@ -172,7 +173,9 @@ class AppWorkspaceController extends ChangeNotifier {
         ..addAll(snapshot.studies);
 
       final localRepo = _localFallbackRepository;
-      if (localRepo != null && repo is ApiWorkspaceRepository && !_isSnapshotEmpty(snapshot)) {
+      if (localRepo != null &&
+          repo is ApiWorkspaceRepository &&
+          !_isSnapshotEmpty(snapshot)) {
         try {
           await localRepo.syncAll(snapshot);
         } catch (_) {}
@@ -196,7 +199,7 @@ class AppWorkspaceController extends ChangeNotifier {
     try {
       final snap = _currentSnapshot();
       if (_isSnapshotEmpty(snap)) {
-        throw StateException('رفضت المزامنة لأن البيانات الحالية فارغة.');
+        throw StateError('رفضت المزامنة لأن البيانات الحالية فارغة.');
       }
 
       if (repo is ApiWorkspaceRepository) {
