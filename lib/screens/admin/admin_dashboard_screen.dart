@@ -214,10 +214,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       child: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          BootstrapDiagnosticsBanner(
-            controller: widget.controller,
-            onRetry: _refreshFromServer,
-          ),
+          BootstrapDiagnosticsBanner(controller: widget.controller),
           if (widget.controller.lastError != null) ...[
             const SizedBox(height: 10),
             Card(
@@ -575,8 +572,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                     style: const TextStyle(fontWeight: FontWeight.bold),
                   ),
                   subtitle: Text(
-                    'مقدم الطلب: $customerName • الإجمالي: $total
-'
+                    'مقدم الطلب: $customerName • الإجمالي: $total\n'
                     'الحالة: ${_statusLabel(status)}',
                   ),
                   isThreeLine: true,
@@ -590,6 +586,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
   Widget _buildPermissionsTab() {
     final admin = widget.controller.currentAdmin;
+    final statusText = (admin?.isActive ?? true) ? 'نشط' : 'موقوف';
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -598,11 +595,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             leading: const Icon(Icons.admin_panel_settings_outlined),
             title: Text(admin?.name ?? 'مستخدم غير معروف'),
             subtitle: Text(
-              'الدور: ${admin?.role ?? '-'}
-'
-              'الحساب: ${admin?.phoneOrEmail ?? '-'}
-'
-              'الحالة: ${(admin?.isActive ?? true) ? 'نشط' : 'موقوف'}',
+              'الدور: ${admin?.role ?? '-'}\n'
+              'الحساب: ${admin?.phoneOrEmail ?? '-'}\n'
+              'الحالة: $statusText',
             ),
             isThreeLine: true,
           ),
