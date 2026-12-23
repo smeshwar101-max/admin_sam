@@ -1,7 +1,7 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:http/http.dart' as http;
 import '../models/audit_log_entry.dart';
 
 class AuditLogService extends ChangeNotifier {
@@ -194,21 +194,22 @@ class AuditLogService extends ChangeNotifier {
 
     final uri =
         Uri.parse('$cleanBase/api/audit-logs').replace(queryParameters: query);
-    final headers = <String, String>{
-      'Accept': 'application/json',
-      if (bearerToken != null && bearerToken.trim().isNotEmpty)
-        'Authorization': 'Bearer ${bearerToken.trim()}',
-    };
 
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
     try {
-      final resp = await http
-          .get(uri, headers: headers)
-          .timeout(const Duration(seconds: 20));
+      final req = await client.getUrl(uri);
+      req.headers.set('Accept', 'application/json');
+      if (bearerToken != null && bearerToken.trim().isNotEmpty) {
+        req.headers.set('Authorization', 'Bearer ${bearerToken.trim()}');
+      }
+
+      final resp = await req.close().timeout(const Duration(seconds: 20));
+      final body = await resp.transform(utf8.decoder).join();
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         return 'فشل جلب السجل المركزي (${resp.statusCode}).';
       }
 
-      final decoded = jsonDecode(resp.body);
+      final decoded = jsonDecode(body);
       final rawList = decoded is Map && decoded['logs'] is List
           ? decoded['logs'] as List
           : (decoded is List ? decoded : const []);
@@ -254,6 +255,8 @@ class AuditLogService extends ChangeNotifier {
       return null;
     } catch (e) {
       return 'تعذر مزامنة السجل المركزي: $e';
+    } finally {
+      client.close(force: true);
     }
   }
 
