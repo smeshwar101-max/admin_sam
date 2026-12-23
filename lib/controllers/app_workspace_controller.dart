@@ -459,7 +459,7 @@ class AppWorkspaceController extends ChangeNotifier {
 
   bool addOrUpdateStudy(ProjectStudyModel study) {
     final admin = _currentAdmin;
-    if (admin == null || !admin.isActive || !admin.(isAdminOrAbove || hasPermission('create_study') || role == 'supervisor' || role == 'user' || role == 'customer')) {
+    if (admin == null || !admin.isActive || !(admin.isAdminOrAbove || admin.hasPermission('create_study') || admin.role == 'supervisor' || admin.role == 'user' || admin.role == 'customer') || role == 'supervisor' || role == 'user' || role == 'customer')) {
       _lastError = 'عذراً، لا تملك صلاحية إنشاء أو حفظ الدراسات.';
       notifyListeners();
       return false;
@@ -484,7 +484,7 @@ class AppWorkspaceController extends ChangeNotifier {
 
   bool createOrder(OrderModel newOrder) {
     final admin = _currentAdmin;
-    if (admin == null || !admin.isActive || !admin.(canManageOrders() || hasPermission('submit_order') || role == 'user' || role == 'customer')) {
+    if (admin == null || !admin.isActive || !(admin.canManageOrders() || admin.hasPermission('submit_order') || admin.role == 'user' || admin.role == 'customer') || hasPermission('submit_order') || role == 'user' || role == 'customer')) {
       _lastError = 'عذراً، لا تملك صلاحية إرسال فاتورة الشراء أو إنشاء الطلب.';
       notifyListeners();
       return false;
