@@ -55,11 +55,26 @@ class _AuditLogScreenState extends State<AuditLogScreen> {
     }
   }
 
+  String _formatTimestamp(dynamic item) {
+    try {
+      final ts = item.timestamp;
+      if (ts is DateTime) return ts.toIso8601String();
+      if (ts != null) return ts.toString();
+    } catch (_) {}
+    try {
+      final ca = item.createdAt;
+      if (ca is DateTime) return ca.toIso8601String();
+      if (ca != null) return ca.toString();
+    } catch (_) {}
+    return '';
+  }
+
   @override
   Widget build(BuildContext context) {
     final allLogs = widget.auditService.logs;
     final adminCount = allLogs.where((e) => e.appName == 'admin_sam').length;
-    final calcCount = allLogs.where((e) => e.appName == 'sam_calculator').length;
+    final calcCount =
+        allLogs.where((e) => e.appName == 'sam_calculator').length;
 
     final filtered = _appFilter == 'all'
         ? allLogs
@@ -149,6 +164,7 @@ class _AuditLogScreenState extends State<AuditLogScreen> {
                         itemCount: filtered.length,
                         itemBuilder: (_, i) {
                           final item = filtered[i];
+                          final timeText = _formatTimestamp(item);
                           return Card(
                             child: ListTile(
                               leading: Icon(
@@ -159,8 +175,8 @@ class _AuditLogScreenState extends State<AuditLogScreen> {
                               ),
                               title: Text(item.summary),
                               subtitle: Text(
-                                'المصدر: ${_appLabel(item.appName)} • المستخدم: ${item.actorName} (${item.actorRole})\n'
-                                'الوقت: ${item.createdAt.toIso8601String()}',
+                                'المصدر: ${_appLabel(item.appName)} • المستخدم: ${item.actorName} (${item.actorRole})'
+                                '${timeText.isNotEmpty ? '\nالوقت: $timeText' : ''}',
                               ),
                               isThreeLine: true,
                             ),
