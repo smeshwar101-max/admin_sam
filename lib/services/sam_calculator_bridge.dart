@@ -1,4 +1,3 @@
-// المسار: admin_sam/lib/services/sam_calculator_bridge.dart
 import '../controllers/app_workspace_controller.dart';
 import '../models/order_model.dart';
 import '../models/project_study_model.dart';
@@ -90,7 +89,6 @@ class SamCalculatorBridge {
       lastBridgeError = controller.lastError ?? 'تعذر حفظ الدراسة.';
       return null;
     }
-    lastBridgeError = null;
     return study;
   }
 
@@ -107,16 +105,12 @@ class SamCalculatorBridge {
       return null;
     }
 
-    final cleanStudyId = (linkedStudyId ?? '').trim();
-    final normalizedStudyId = cleanStudyId.isEmpty ? null : cleanStudyId;
-
-    if (normalizedStudyId != null) {
+    if (linkedStudyId != null && linkedStudyId.isNotEmpty) {
       final duplicate = controller.findPendingOrderForStudyAndStore(
-        studyId: normalizedStudyId,
+        studyId: linkedStudyId,
         storeId: store.id,
       );
       if (duplicate != null) {
-        lastBridgeError = null;
         return duplicate;
       }
     }
@@ -132,7 +126,7 @@ class SamCalculatorBridge {
       storeId: store.id,
       storeName: store.name,
       requesterName: actorName,
-      linkedStudyId: normalizedStudyId,
+      linkedStudyId: linkedStudyId,
       totalAmount: totalAmount < 0 ? 0.0 : totalAmount,
       status: OrderStatus.pending,
       createdAt: DateTime.now(),
@@ -142,8 +136,6 @@ class SamCalculatorBridge {
       lastBridgeError = controller.lastError ?? 'تعذر إرسال فاتورة الشراء.';
       return null;
     }
-    lastBridgeError = null;
     return order;
   }
 }
-
