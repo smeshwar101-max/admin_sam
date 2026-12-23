@@ -344,11 +344,13 @@ class AppWorkspaceController extends ChangeNotifier {
     _users[index] = updated;
     notifyListeners();
 
-    if (_repository != null) {
-      _persistSafe(() => _repository!.saveUser(updated));
+    final repo = _repository;
+    if (repo != null) {
+      _persistSafe(() => repo.saveUser(updated));
     }
-    if (_localFallbackRepository != null) {
-      _persistSafe(() => _localFallbackRepository!.saveUser(updated));
+    final localRepo = _localFallbackRepository;
+    if (localRepo != null) {
+      _persistSafe(() => localRepo.saveUser(updated));
     }
     return true;
   }
@@ -381,11 +383,13 @@ class AppWorkspaceController extends ChangeNotifier {
     _users[index] = updated;
     notifyListeners();
 
-    if (_repository != null) {
-      _persistSafe(() => _repository!.saveUser(updated));
+    final repo = _repository;
+    if (repo != null) {
+      _persistSafe(() => repo.saveUser(updated));
     }
-    if (_localFallbackRepository != null) {
-      _persistSafe(() => _localFallbackRepository!.saveUser(updated));
+    final localRepo = _localFallbackRepository;
+    if (localRepo != null) {
+      _persistSafe(() => localRepo.saveUser(updated));
     }
     return true;
   }
@@ -412,16 +416,18 @@ class AppWorkspaceController extends ChangeNotifier {
     }
     notifyListeners();
 
-    if (_repository != null) {
+    final repo = _repository;
+    if (repo != null) {
       _persistSafe(() async {
-        await _repository!.saveStore(store);
-        if (_repository is ApiWorkspaceRepository) {
-          await _repository!.syncStores(List<StoreModel>.from(_stores));
+        await repo.saveStore(store);
+        if (repo is ApiWorkspaceRepository) {
+          await repo.syncStores(List<StoreModel>.from(_stores));
         }
       });
     }
-    if (_localFallbackRepository != null) {
-      _persistSafe(() => _localFallbackRepository!.saveStore(store));
+    final localRepo = _localFallbackRepository;
+    if (localRepo != null) {
+      _persistSafe(() => localRepo.saveStore(store));
     }
     return true;
   }
@@ -443,23 +449,31 @@ class AppWorkspaceController extends ChangeNotifier {
     _stores[index] = updated;
     notifyListeners();
 
-    if (_repository != null) {
+    final repo = _repository;
+    if (repo != null) {
       _persistSafe(() async {
-        await _repository!.saveStore(updated);
-        if (_repository is ApiWorkspaceRepository) {
-          await _repository!.syncStores(List<StoreModel>.from(_stores));
+        await repo.saveStore(updated);
+        if (repo is ApiWorkspaceRepository) {
+          await repo.syncStores(List<StoreModel>.from(_stores));
         }
       });
     }
-    if (_localFallbackRepository != null) {
-      _persistSafe(() => _localFallbackRepository!.saveStore(updated));
+    final localRepo = _localFallbackRepository;
+    if (localRepo != null) {
+      _persistSafe(() => localRepo.saveStore(updated));
     }
     return true;
   }
 
   bool addOrUpdateStudy(ProjectStudyModel study) {
     final admin = _currentAdmin;
-    if (admin == null || !admin.isActive || !(admin.isAdminOrAbove || admin.hasPermission('create_study') || admin.role == 'supervisor' || admin.role == 'user' || admin.role == 'customer')) {
+    if (admin == null ||
+        !admin.isActive ||
+        !(admin.isAdminOrAbove ||
+            admin.hasPermission('create_study') ||
+            admin.role == 'supervisor' ||
+            admin.role == 'user' ||
+            admin.role == 'customer')) {
       _lastError = 'عذراً، لا تملك صلاحية إنشاء أو حفظ الدراسات.';
       notifyListeners();
       return false;
@@ -473,18 +487,25 @@ class AppWorkspaceController extends ChangeNotifier {
     }
     notifyListeners();
 
-    if (_repository != null) {
-      _persistSafe(() => _repository!.saveStudy(study));
+    final repo = _repository;
+    if (repo != null) {
+      _persistSafe(() => repo.saveStudy(study));
     }
-    if (_localFallbackRepository != null) {
-      _persistSafe(() => _localFallbackRepository!.saveStudy(study));
+    final localRepo = _localFallbackRepository;
+    if (localRepo != null) {
+      _persistSafe(() => localRepo.saveStudy(study));
     }
     return true;
   }
 
   bool createOrder(OrderModel newOrder) {
     final admin = _currentAdmin;
-    if (admin == null || !admin.isActive || !(admin.canManageOrders() || admin.hasPermission('submit_order') || admin.role == 'user' || admin.role == 'customer')) {
+    if (admin == null ||
+        !admin.isActive ||
+        !(admin.canManageOrders() ||
+            admin.hasPermission('submit_order') ||
+            admin.role == 'user' ||
+            admin.role == 'customer')) {
       _lastError = 'عذراً، لا تملك صلاحية إرسال فاتورة الشراء أو إنشاء الطلب.';
       notifyListeners();
       return false;
@@ -503,19 +524,21 @@ class AppWorkspaceController extends ChangeNotifier {
     }
     notifyListeners();
 
-    if (_repository != null) {
+    final repo = _repository;
+    if (repo != null) {
       _persistSafe(() async {
-        await _repository!.saveOrder(newOrder);
+        await repo.saveOrder(newOrder);
         if (updatedStore != null) {
-          await _repository!.saveStore(updatedStore);
+          await repo.saveStore(updatedStore);
         }
       });
     }
-    if (_localFallbackRepository != null) {
+    final localRepo = _localFallbackRepository;
+    if (localRepo != null) {
       _persistSafe(() async {
-        await _localFallbackRepository!.saveOrder(newOrder);
+        await localRepo.saveOrder(newOrder);
         if (updatedStore != null) {
-          await _localFallbackRepository!.saveStore(updatedStore);
+          await localRepo.saveStore(updatedStore);
         }
       });
     }
@@ -552,11 +575,13 @@ class AppWorkspaceController extends ChangeNotifier {
     _orders[orderIndex] = updated;
     notifyListeners();
 
-    if (_repository != null) {
-      _persistSafe(() => _repository!.saveOrder(updated));
+    final repo = _repository;
+    if (repo != null) {
+      _persistSafe(() => repo.saveOrder(updated));
     }
-    if (_localFallbackRepository != null) {
-      _persistSafe(() => _localFallbackRepository!.saveOrder(updated));
+    final localRepo = _localFallbackRepository;
+    if (localRepo != null) {
+      _persistSafe(() => localRepo.saveOrder(updated));
     }
     return true;
   }
