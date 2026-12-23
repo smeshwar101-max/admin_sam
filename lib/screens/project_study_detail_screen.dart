@@ -81,7 +81,7 @@ class ProjectStudyDetailScreen extends StatelessWidget {
                   ),
                 );
               },
-    );)
+    );
   }
 
   @override
