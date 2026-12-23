@@ -1,5 +1,5 @@
 -- Sam Energy (سام إنرجي) Backend Database Schema (PostgreSQL)
--- Supports super_admin, admin, supervisor, store, user, and customer roles.
+-- Supports super_admin, admin, supervisor, store, and user roles.
 
 CREATE TABLE IF NOT EXISTS stores (
   id VARCHAR(64) PRIMARY KEY,
@@ -16,9 +16,8 @@ CREATE TABLE IF NOT EXISTS users (
   name VARCHAR(160) NOT NULL,
   phone_or_email VARCHAR(160) NOT NULL UNIQUE,
   password_hash TEXT NOT NULL DEFAULT '',
-  role VARCHAR(32) NOT NULL CHECK (role IN ('super_admin', 'admin', 'supervisor', 'store', 'user', 'customer')),
+  role VARCHAR(32) NOT NULL CHECK (role IN ('super_admin', 'admin', 'supervisor', 'store', 'user')),
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
-  token_version INTEGER NOT NULL DEFAULT 0,
   permissions JSONB NOT NULL DEFAULT '[]'::jsonb,
   store_id VARCHAR(64) REFERENCES stores(id) ON DELETE SET NULL,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -50,13 +49,10 @@ CREATE TABLE IF NOT EXISTS studies (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS idx_studies_created_by ON studies(created_by);
-
 CREATE TABLE IF NOT EXISTS orders (
   id VARCHAR(64) PRIMARY KEY,
   store_id VARCHAR(64) NOT NULL REFERENCES stores(id) ON DELETE RESTRICT,
   store_name VARCHAR(160) NOT NULL,
-  requester_id VARCHAR(64) REFERENCES users(id) ON DELETE SET NULL,
   requester_name VARCHAR(160) NOT NULL,
   linked_study_id VARCHAR(64) REFERENCES studies(id) ON DELETE SET NULL,
   total_amount NUMERIC(14, 2) NOT NULL DEFAULT 0,
@@ -64,27 +60,15 @@ CREATE TABLE IF NOT EXISTS orders (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS idx_orders_store_id ON orders(store_id);
-CREATE INDEX IF NOT EXISTS idx_orders_requester_id ON orders(requester_id);
-
-CREATE TABLE IF NOT EXISTS audit_logs (
-  id VARCHAR(80) PRIMARY KEY,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  app_name VARCHAR(40) NOT NULL,
-  actor_id VARCHAR(64) NOT NULL,
-  actor_name VARCHAR(160) NOT NULL,
-  actor_role VARCHAR(32) NOT NULL,
-  action_type VARCHAR(64) NOT NULL,
-  summary TEXT NOT NULL,
-  target_id VARCHAR(120),
-  success BOOLEAN NOT NULL DEFAULT TRUE
-);
-
-CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at
-  ON audit_logs (created_at DESC);
-
-CREATE INDEX IF NOT EXISTS idx_audit_logs_app_created
-  ON audit_logs (app_name, created_at DESC);
-
-CREATE INDEX IF NOT EXISTS idx_audit_logs_actor_id
-  ON audit_logs (actor_id);
+-- Initial Super Admin seed example (replace password_hash with a real bcrypt/argon2 hash before production):
+-- INSERT INTO users (id, name, phone_or_email, password_hash, role, is_active, permissions)
+-- VALUES (
+--   'usr_super_admin_01',
+--   'Super Admin',
+--   'superadmin@samenergy.local',
+--   '<BCRYPT_HASH_HERE>',
+--   'super_admin',
+--   TRUE,
+--   '["manage_users","manage_stores","create_store","manage_orders","manage_products","manage_own_products","edit_prices","create_study","submit_order"]'::jsonb
+-- )
+-- ON CONFLICT (id) DO NOTHING;
