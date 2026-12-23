@@ -118,9 +118,18 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
   }
 
   Future<void> _openCreateUserDialog() async {
-    final result = await showDialog<Map<String, dynamic>>(
+    final draftUser = AdminUserModel(
+      id: 'usr_${DateTime.now().millisecondsSinceEpoch}',
+      name: '',
+      phoneOrEmail: '',
+      role: 'user',
+      isActive: true,
+      permissions: const [],
+    );
+
+    final result = await showDialog>(
       context: context,
-      builder: (_) => const UserPermissionDialog(),
+      builder: (_) => UserPermissionDialog(user: draftUser),
     );
     if (result == null || !mounted) return;
 
@@ -144,7 +153,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
   Future<void> _openStoreFormDialog({StoreModel? existing}) async {
     final store = await showDialog<StoreModel>(
       context: context,
-      builder: (_) => StoreFormDialog(existingStore: existing),
+      builder: (_) => StoreFormDialog(store: existing),
     );
     if (store == null || !mounted) return;
 
@@ -338,23 +347,29 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                           );
                         },
                       ),
-                      RoleAccessGuard(
-                        allowed: widget.controller.canManageUsers(),
-                        child: ListView.builder(
-                          itemCount: widget.controller.users.length,
-                          itemBuilder: (context, index) {
-                            final user = widget.controller.users[index];
-                            return ListTile(
-                              title: Text(user.name),
-                              subtitle: Text('${user.role} • ${user.phoneOrEmail}'),
-                              trailing: Switch(
-                                value: user.isActive,
-                                onChanged: (val) =>
-                                    widget.controller.setUserActive(user.id, val),
-                              ),
+                      Builder(
+                        builder: (context) {
+                          if (!widget.controller.canManageUsers()) {
+                            return const Center(
+                              child: Text('لا تملك صلاحية إدارة المستخدمين.'),
                             );
-                          },
-                        ),
+                          }
+                          return ListView.builder(
+                            itemCount: widget.controller.users.length,
+                            itemBuilder: (context, index) {
+                              final user = widget.controller.users[index];
+                              return ListTile(
+                                title: Text(user.name),
+                                subtitle: Text('${user.role} • ${user.phoneOrEmail}'),
+                                trailing: Switch(
+                                  value: user.isActive,
+                                  onChanged: (val) =>
+                                      widget.controller.setUserActive(user.id, val),
+                                ),
+                              );
+                            },
+                          );
+                        },
                       ),
                     ],
                   ),
