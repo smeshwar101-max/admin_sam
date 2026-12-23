@@ -19,7 +19,11 @@ class SamCalculatorBridge {
       lastBridgeError = 'حسابك موقوف حالياً ولا يمكنك إجراء دراسات.';
       return false;
     }
-    final allowed = user.canCreateStudy();
+    final allowed = user.isAdminOrAbove ||
+        user.hasPermission('create_study') ||
+        user.role == 'supervisor' ||
+        user.role == 'user' ||
+        user.role == 'customer';
     if (!allowed) {
       lastBridgeError = 'عذراً، لا تملك صلاحية عمل أو حفظ الدراسات.';
       return false;
@@ -38,7 +42,10 @@ class SamCalculatorBridge {
       lastBridgeError = 'حسابك موقوف حالياً ولا يمكنك إرسال فواتير الشراء.';
       return false;
     }
-    final allowed = user.canSubmitInvoiceOrder();
+    final allowed = user.canManageOrders() ||
+        user.hasPermission('submit_order') ||
+        user.role == 'user' ||
+        user.role == 'customer';
     if (!allowed) {
       lastBridgeError = 'عذراً، لا تملك صلاحية إرسال فاتورة الشراء.';
       return false;
@@ -53,9 +60,9 @@ class SamCalculatorBridge {
       lastBridgeError = 'عذراً، لا تملك صلاحية إدارة المنتجات أو الأسعار.';
       return false;
     }
-    if (user.role == 'user') {
+    if (user.role == 'user' || user.role == 'customer') {
       lastBridgeError =
-          'عذراً، دور المستخدم يتيح الاطلاع على المتاجر وإرسال الفواتير فقط دون تعديل الأسعار أو المنتجات.';
+          'عذراً، هذا الحساب يتيح الاطلاع على المتاجر وإرسال الفواتير فقط دون تعديل الأسعار أو المنتجات.';
       return false;
     }
     final allowed = user.canManageStoreProducts(storeId);
@@ -79,63 +86,39 @@ class SamCalculatorBridge {
     final study = ProjectStudyModel(
       id: 'study_${DateTime.now().microsecondsSinceEpoch}',
       title: title.trim().isEmpty ? 'دراسة منظومة شمسية' : title.trim(),
-      studyType: studyType.trim().isEmpty ? 'home' : studyType.trim(),
-      estimatedTotal: estimatedTotal < 0 ? 0.0 : estimatedTotal,
-      notes: summaryNotes.trim(),
+      studyType: studyType.trim().isEmpty ? 'منزلية' : studyType.trim(),
+      estimatedTotal: estimatedTotal,
+      summaryNotes: summaryNotes.trim(),
       createdAt: DateTime.now(),
     );
-    final saved = controller.addOrUpdateStudy(study);
-    if (!saved) {
-      lastBridgeError = controller.lastError ?? 'تعذر حفظ الدراسة.';
-      return null;
-    }
+    controller.addStudy(study);
     return study;
   }
 
-  OrderModel? submitInvoiceOrder({
+  OrderModel? submitOrderFromCalculator({
     required StoreModel store,
-    required String requesterName,
-    required double totalAmount,
-    String? linkedStudyId,
+    required ProjectStudyModel study,
+    required double amount,
+    required String customerName,
+    required String customerPhone,
+    String notes = '',
   }) {
     if (!canSubmitOrder()) return null;
-
-    if (!store.isActive) {
-      lastBridgeError = 'هذا المتجر موقوف حالياً ولا يستقبل طلبات جديدة.';
-      return null;
-    }
-
-    if (linkedStudyId != null && linkedStudyId.isNotEmpty) {
-      final duplicate = controller.findPendingOrderForStudyAndStore(
-        studyId: linkedStudyId,
-        storeId: store.id,
-      );
-      if (duplicate != null) {
-        return duplicate;
-      }
-    }
-
-    final actorName = requesterName.trim().isNotEmpty
-        ? requesterName.trim()
-        : (controller.currentAdmin?.name.trim().isNotEmpty == true
-            ? controller.currentAdmin!.name.trim()
-            : 'مستخدم سام إنرجي');
 
     final order = OrderModel(
       id: 'ord_${DateTime.now().microsecondsSinceEpoch}',
       storeId: store.id,
       storeName: store.name,
-      requesterName: actorName,
-      linkedStudyId: linkedStudyId,
-      totalAmount: totalAmount < 0 ? 0.0 : totalAmount,
-      status: OrderStatus.pending,
+      studyId: study.id,
+      studyTitle: study.title,
+      customerName: customerName.trim(),
+      customerPhone: customerPhone.trim(),
+      amount: amount,
+      status: 'pending',
+      notes: notes.trim(),
       createdAt: DateTime.now(),
     );
-    final created = controller.createOrder(order);
-    if (!created) {
-      lastBridgeError = controller.lastError ?? 'تعذر إرسال فاتورة الشراء.';
-      return null;
-    }
+    controller.addOrder(order);
     return order;
   }
 }
