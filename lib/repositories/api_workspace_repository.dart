@@ -1,30 +1,21 @@
 import 'dart:convert';
 import 'dart:io';
-import 'package:flutter/foundation.dart';
 import '../models/admin_user_model.dart';
 import '../models/order_model.dart';
 import '../models/project_study_model.dart';
 import '../models/store_model.dart';
-import '../services/secure_token_storage.dart';
 import 'workspace_repository.dart';
 
 class ApiWorkspaceRepository implements WorkspaceRepository {
   final String baseUrl;
   String? authToken;
   final Duration timeout;
-  final SecureTokenStorage _tokenStorage;
 
   ApiWorkspaceRepository({
     required this.baseUrl,
     this.authToken,
-    this.timeout = const Duration(seconds: 60),
-    SecureTokenStorage? tokenStorage,
-  }) : _tokenStorage = tokenStorage ?? SecureTokenStorage();
-
-  Future<void> clearToken() async {
-    authToken = null;
-    await _tokenStorage.clearToken();
-  }
+    this.timeout = const Duration(seconds: 20),
+  });
 
   Uri _buildUri(String path) {
     final cleanBase = baseUrl.endsWith('/')
@@ -104,10 +95,6 @@ class ApiWorkspaceRepository implements WorkspaceRepository {
       final responseBody = await response.transform(utf8.decoder).join();
 
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        debugPrint('[API] $method $path -> ${response.statusCode}: $responseBody');
-        if (response.statusCode == 401) {
-          await clearToken();
-        }
         throw HttpException(
           _friendlyHttpError(response.statusCode, responseBody),
           uri: uri,
@@ -174,10 +161,6 @@ class ApiWorkspaceRepository implements WorkspaceRepository {
     final token = (data['token'] ?? data['accessToken'] ?? '').toString().trim();
     if (token.isNotEmpty) {
       authToken = token;
-      await _tokenStorage.writeToken(token);
-      debugPrint('[AUTH] Token received (length=${token.length})');
-    } else {
-      debugPrint('[AUTH] WARNING: No token in login response');
     }
     final rawUser = data['user'];
     if (rawUser is Map<String, dynamic>) {
@@ -220,55 +203,28 @@ class ApiWorkspaceRepository implements WorkspaceRepository {
     await createUserAccount(user: user, password: password);
   }
 
-  List<T> _safeParseList<T>(
-    dynamic raw,
-    T Function(Map<String, dynamic>) parser,
-    String label,
-  ) {
-    if (raw is! List) return <T>[];
-    final items = <T>[];
-    for (final item in raw) {
-      if (item is! Map) continue;
-      try {
-        items.add(parser(Map<String, dynamic>.from(item)));
-      } catch (e) {
-        debugPrint('[BOOTSTRAP] Failed to parse $label item: $e');
-      }
-    }
-    return items;
-  }
-
   @override
   Future<WorkspaceSnapshot> loadAll() async {
     final data = await _request(method: 'GET', path: '/api/workspace/bootstrap');
     if (data is! Map<String, dynamic>) {
-      debugPrint('[BOOTSTRAP] Unexpected payload type: ${data.runtimeType}');
       return const WorkspaceSnapshot();
     }
 
-    final users = _safeParseList(data['users'], _userFromJson, 'users');
-    final rawParsedStores =
-        _safeParseList(data['stores'], StoreModel.fromJson, 'stores');
-    final stores = rawParsedStores.where((s) {
-      final valid = s.id.trim().isNotEmpty;
-      if (!valid) {
-        debugPrint('[BOOTSTRAP] Dropped store with empty id: name="${s.name}"');
-      }
-      return valid;
-    }).toList();
-    final orders = _safeParseList(data['orders'], OrderModel.fromJson, 'orders');
-    final studies =
-        _safeParseList(data['studies'], ProjectStudyModel.fromJson, 'studies');
+    final rawUsers = (data['users'] as List?) ?? const [];
+    final rawStores = (data['stores'] as List?) ?? const [];
+    final rawOrders = (data['orders'] as List?) ?? const [];
+    final rawStudies = (data['studies'] as List?) ?? const [];
 
-    debugPrint(
-      '[BOOTSTRAP] users=${users.length}, stores=${stores.length}/${rawParsedStores.length}, orders=${orders.length}, studies=${studies.length}',
-    );
+    List<Map<String, dynamic>> asMaps(List raw) => raw
+        .where((e) => e is Map)
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
 
     return WorkspaceSnapshot(
-      users: users,
-      stores: stores,
-      orders: orders,
-      studies: studies,
+      users: asMaps(rawUsers).map(_userFromJson).toList(),
+      stores: asMaps(rawStores).map(StoreModel.fromJson).toList(),
+      orders: asMaps(rawOrders).map(OrderModel.fromJson).toList(),
+      studies: asMaps(rawStudies).map(ProjectStudyModel.fromJson).toList(),
     );
   }
 
@@ -318,14 +274,12 @@ class ApiWorkspaceRepository implements WorkspaceRepository {
 
   @override
   Future<void> syncAll(WorkspaceSnapshot snapshot) async {
-    final validStores =
-        snapshot.stores.where((s) => s.id.trim().isNotEmpty).toList();
     await _request(
       method: 'POST',
       path: '/api/workspace/sync',
       body: {
         'users': snapshot.users.map(_userToJson).toList(),
-        'stores': validStores.map((s) => s.toJson()).toList(),
+        'stores': snapshot.stores.map((s) => s.toJson()).toList(),
         'orders': snapshot.orders.map((o) => o.toJson()).toList(),
         'studies': snapshot.studies.map((st) => st.toJson()).toList(),
       },
@@ -334,12 +288,11 @@ class ApiWorkspaceRepository implements WorkspaceRepository {
 
   @override
   Future<void> syncStores(List<StoreModel> stores) async {
-    final validStores = stores.where((s) => s.id.trim().isNotEmpty).toList();
     await _request(
       method: 'POST',
       path: '/api/workspace/sync',
       body: {
-        'stores': validStores.map((s) => s.toJson()).toList(),
+        'stores': stores.map((s) => s.toJson()).toList(),
       },
     );
   }
