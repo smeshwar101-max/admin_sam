@@ -22,7 +22,7 @@ enum AuditActionType {
 class AuditLogService {
   final String baseUrl;
   final String? authToken;
-  final List> logs = [];
+  final List<Map<String, dynamic>> logs = [];
 
   AuditLogService({
     required this.baseUrl,
@@ -109,7 +109,7 @@ class AuditLogService {
     );
   }
 
-  Future<List>> fetchLogs({int limit = 100}) async {
+  Future<List<Map<String, dynamic>>> fetchLogs({int limit = 100}) async {
     final uri = Uri.parse('$baseUrl/api/audit-logs?limit=$limit');
     final client = HttpClient();
     try {
@@ -119,34 +119,34 @@ class AuditLogService {
       }
       final response = await request.close();
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        return List>.from(logs);
+        return List<Map<String, dynamic>>.from(logs);
       }
       final body = await response.transform(utf8.decoder).join();
       final decoded = jsonDecode(body);
-      List> parsed = const [];
+      List<Map<String, dynamic>> parsed = const [];
       if (decoded is List) {
         parsed = decoded
-            .whereType()
+            .whereType<Map>()
             .map((e) => Map<String, dynamic>.from(e))
             .toList();
       } else if (decoded is Map && decoded['logs'] is List) {
         parsed = (decoded['logs'] as List)
-            .whereType()
+            .whereType<Map>()
             .map((e) => Map<String, dynamic>.from(e))
             .toList();
       }
       logs
         ..clear()
         ..addAll(parsed);
-      return List>.from(logs);
+      return List<Map<String, dynamic>>.from(logs);
     } catch (_) {
-      return List>.from(logs);
+      return List<Map<String, dynamic>>.from(logs);
     } finally {
       client.close(force: true);
     }
   }
 
-  Future<List>> syncFromServer({int limit = 100}) {
+  Future<List<Map<String, dynamic>>> syncFromServer({int limit = 100}) {
     return fetchLogs(limit: limit);
   }
 }
