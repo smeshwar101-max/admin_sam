@@ -1,13 +1,77 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import '../models/audit_log_entry.dart';
 
-class AuditLogService {
+class AuditLogService extends ChangeNotifier {
+  static const String _storageKey = 'sam_energy_audit_logs_v1';
+  static const int _maxEntries = 500;
+  static const FlutterSecureStorage _storage = FlutterSecureStorage();
+
   final List<AuditLogEntry> _logs = [];
 
   List<AuditLogEntry> get logs => List.unmodifiable(_logs);
 
-  Future<void> loadLogs() async {}
+  Future<void> loadLogs() async {
+    try {
+      final raw = await _storage.read(key: _storageKey);
+      if (raw == null || raw.trim().isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return;
+
+      final loaded = <AuditLogEntry>[];
+      for (final item in decoded) {
+        if (item is! Map) continue;
+        final createdAt =
+            DateTime.tryParse((item['createdAt'] ?? item['created_at'] ?? '').toString()) ??
+                DateTime.now();
+        loaded.add(
+          AuditLogEntry(
+            id: (item['id'] ?? 'local_${createdAt.microsecondsSinceEpoch}').toString(),
+            appName: (item['appName'] ?? item['app_name'] ?? 'admin_sam').toString(),
+            actorId: (item['actorId'] ?? item['actor_id'] ?? 'unknown').toString(),
+            actorName: (item['actorName'] ?? item['actor_name'] ?? 'مستخدم').toString(),
+            actorRole: (item['actorRole'] ?? item['actor_role'] ?? 'unknown').toString(),
+            actionType: _mapActionType((item['actionType'] ?? item['action_type'] ?? '').toString()),
+            summary: (item['summary'] ?? '').toString(),
+            targetId: (item['targetId'] ?? item['target_id'])?.toString(),
+            success: item['success'] != false,
+            createdAt: createdAt,
+          ),
+        );
+      }
+
+      loaded.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+      _logs
+        ..clear()
+        ..addAll(loaded.take(_maxEntries));
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> _persistLogs() async {
+    try {
+      final data = _logs
+          .take(_maxEntries)
+          .map(
+            (e) => {
+              'id': e.id,
+              'appName': e.appName,
+              'actorId': e.actorId,
+              'actorName': e.actorName,
+              'actorRole': e.actorRole,
+              'actionType': e.actionType.name,
+              'summary': e.summary,
+              'targetId': e.targetId,
+              'success': e.success,
+              'createdAt': e.createdAt.toIso8601String(),
+            },
+          )
+          .toList();
+      await _storage.write(key: _storageKey, value: jsonEncode(data));
+    } catch (_) {}
+  }
 
   Future<void> record({
     required String appName,
@@ -32,6 +96,11 @@ class AuditLogService {
       createdAt: DateTime.now(),
     );
     _logs.insert(0, entry);
+    if (_logs.length > _maxEntries) {
+      _logs.removeRange(_maxEntries, _logs.length);
+    }
+    await _persistLogs();
+    notifyListeners();
   }
 
   Future<String?> syncFromServer({
@@ -57,8 +126,9 @@ class AuditLogService {
     };
 
     try {
-      final resp =
-          await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+      final resp = await http
+          .get(uri, headers: headers)
+          .timeout(const Duration(seconds: 20));
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         return 'فشل جلب السجل المركزي (${resp.statusCode}).';
       }
@@ -79,7 +149,7 @@ class AuditLogService {
         if (id.isEmpty) continue;
         final remoteApp = (item['app_name'] ?? 'admin_sam').toString();
         final actionRaw = (item['action_type'] ?? '').toString();
-        final createdStr = (item['created_at'] ?? '').toString();
+        final createdStr = (item['created_at'] ?? item['timestamp'] ?? '').toString();
         final createdAt = DateTime.tryParse(createdStr) ?? DateTime.now();
 
         mergedByKey['srv_$id'] = AuditLogEntry(
@@ -98,9 +168,12 @@ class AuditLogService {
 
       final merged = mergedByKey.values.toList()
         ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+
       _logs
         ..clear()
-        ..addAll(merged);
+        ..addAll(merged.take(_maxEntries));
+      await _persistLogs();
+      notifyListeners();
       return null;
     } catch (e) {
       return 'تعذر مزامنة السجل المركزي: $e';
