@@ -11,6 +11,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Run backend unit tests
+        run: npm --prefix backend test
+
       - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
@@ -27,6 +35,11 @@ jobs:
         run: |
           flutter clean
           flutter pub get
+
+      - name: Analyze and test Flutter app
+        run: |
+          flutter analyze
+          flutter test
 
       - name: Generate launcher icons
         run: dart run flutter_launcher_icons
@@ -55,4 +68,3 @@ jobs:
           name: sam-energy-admin-apk
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
-
