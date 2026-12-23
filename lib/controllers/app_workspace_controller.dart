@@ -1,4 +1,3 @@
-// المسار: admin_sam/lib/controllers/app_workspace_controller.dart
 import 'dart:collection';
 import 'package:flutter/foundation.dart';
 import '../models/admin_user_model.dart';
@@ -85,8 +84,7 @@ class AppWorkspaceController extends ChangeNotifier {
   bool canManageUsers() {
     final admin = _currentAdmin;
     if (admin == null || !admin.isActive) return false;
-    final isAdminRole = admin.role == 'super_admin' || admin.role == 'admin';
-    return isAdminRole && admin.hasPermission('manage_users');
+    return admin.hasPermission('manage_users');
   }
 
   bool canCreateStore() {
@@ -115,7 +113,7 @@ class AppWorkspaceController extends ChangeNotifier {
 
   WorkspaceSnapshot _currentSnapshot() => WorkspaceSnapshot(
         users: List<AdminUserModel>.from(_users),
-        stores: _stores.where((s) => s.id.trim().isNotEmpty).toList(),
+        stores: List<StoreModel>.from(_stores),
         orders: List<OrderModel>.from(_orders),
         studies: List<ProjectStudyModel>.from(_studies),
       );
@@ -134,7 +132,7 @@ class AppWorkspaceController extends ChangeNotifier {
     try {
       final snapshot = await repo.loadAll();
 
-      // Local fallback for display only when remote bootstrap returns empty; never auto-overwrite server
+      // Protect local data if server memory restarted and returned completely empty
       if (repo is ApiWorkspaceRepository && _isSnapshotEmpty(snapshot)) {
         final localRepo = _localFallbackRepository;
         if (localRepo != null) {
@@ -145,15 +143,18 @@ class AppWorkspaceController extends ChangeNotifier {
               ..addAll(localSnap.users);
             _stores
               ..clear()
-              ..addAll(localSnap.stores.where((s) => s.id.trim().isNotEmpty));
+              ..addAll(localSnap.stores);
             _orders
               ..clear()
               ..addAll(localSnap.orders);
             _studies
               ..clear()
               ..addAll(localSnap.studies);
-            _lastError =
-                'تم عرض نسخة محلية مؤقتة لأن استجابة الخادم فارغة؛ لم يتم استبدال بيانات الخادم.';
+
+            // Auto-push local workspace back to server after login/restart
+            try {
+              await repo.syncAll(localSnap);
+            } catch (_) {}
             return;
           }
         }
@@ -164,7 +165,7 @@ class AppWorkspaceController extends ChangeNotifier {
         ..addAll(snapshot.users);
       _stores
         ..clear()
-        ..addAll(snapshot.stores.where((s) => s.id.trim().isNotEmpty));
+        ..addAll(snapshot.stores);
       _orders
         ..clear()
         ..addAll(snapshot.orders);
@@ -173,9 +174,7 @@ class AppWorkspaceController extends ChangeNotifier {
         ..addAll(snapshot.studies);
 
       final localRepo = _localFallbackRepository;
-      if (localRepo != null &&
-          repo is ApiWorkspaceRepository &&
-          !_isSnapshotEmpty(snapshot)) {
+      if (localRepo != null && repo is ApiWorkspaceRepository) {
         try {
           await localRepo.syncAll(snapshot);
         } catch (_) {}
@@ -198,10 +197,6 @@ class AppWorkspaceController extends ChangeNotifier {
 
     try {
       final snap = _currentSnapshot();
-      if (_isSnapshotEmpty(snap)) {
-        throw StateError('رفضت المزامنة لأن البيانات الحالية فارغة.');
-      }
-
       if (repo is ApiWorkspaceRepository) {
         await repo.syncAll(snap);
         await repo.syncStores(snap.stores);
@@ -258,7 +253,7 @@ class AppWorkspaceController extends ChangeNotifier {
           ..addAll(restoredSnap.users);
         _stores
           ..clear()
-          ..addAll(restoredSnap.stores.where((s) => s.id.trim().isNotEmpty));
+          ..addAll(restoredSnap.stores);
         _orders
           ..clear()
           ..addAll(restoredSnap.orders);
@@ -266,7 +261,7 @@ class AppWorkspaceController extends ChangeNotifier {
           ..clear()
           ..addAll(restoredSnap.studies);
 
-        if (repo is ApiWorkspaceRepository && !_isSnapshotEmpty(restoredSnap)) {
+        if (repo is ApiWorkspaceRepository) {
           await repo.syncAll(restoredSnap);
         }
         return;
@@ -421,9 +416,7 @@ class AppWorkspaceController extends ChangeNotifier {
       _persistSafe(() async {
         await _repository!.saveStore(store);
         if (_repository is ApiWorkspaceRepository) {
-          final validStores =
-              _stores.where((s) => s.id.trim().isNotEmpty).toList();
-          await _repository!.syncStores(validStores);
+          await _repository!.syncStores(List<StoreModel>.from(_stores));
         }
       });
     }
@@ -454,9 +447,7 @@ class AppWorkspaceController extends ChangeNotifier {
       _persistSafe(() async {
         await _repository!.saveStore(updated);
         if (_repository is ApiWorkspaceRepository) {
-          final validStores =
-              _stores.where((s) => s.id.trim().isNotEmpty).toList();
-          await _repository!.syncStores(validStores);
+          await _repository!.syncStores(List<StoreModel>.from(_stores));
         }
       });
     }
