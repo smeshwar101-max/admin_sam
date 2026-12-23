@@ -1,0 +1,5 @@
+storeFile=release-keystore.jks
+storePassword=CHANGE_ME
+keyAlias=sam_admin_release
+keyPassword=CHANGE_ME
+minifyEnabled=false
