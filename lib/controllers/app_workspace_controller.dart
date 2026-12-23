@@ -459,7 +459,7 @@ class AppWorkspaceController extends ChangeNotifier {
 
   bool addOrUpdateStudy(ProjectStudyModel study) {
     final admin = _currentAdmin;
-    if (admin == null || !admin.isActive || !admin.canCreateStudy()) {
+    if (admin == null || !admin.isActive || !admin.(isAdminOrAbove || hasPermission('create_study') || role == 'supervisor' || role == 'user' || role == 'customer')) {
       _lastError = 'عذراً، لا تملك صلاحية إنشاء أو حفظ الدراسات.';
       notifyListeners();
       return false;
@@ -484,7 +484,7 @@ class AppWorkspaceController extends ChangeNotifier {
 
   bool createOrder(OrderModel newOrder) {
     final admin = _currentAdmin;
-    if (admin == null || !admin.isActive || !admin.canSubmitInvoiceOrder()) {
+    if (admin == null || !admin.isActive || !admin.(canManageOrders() || hasPermission('submit_order') || role == 'user' || role == 'customer')) {
       _lastError = 'عذراً، لا تملك صلاحية إرسال فاتورة الشراء أو إنشاء الطلب.';
       notifyListeners();
       return false;
@@ -580,5 +580,15 @@ class AppWorkspaceController extends ChangeNotifier {
     List<ProjectStudyModel> filteredStudies,
   ) {
     return ExcelExportService.exportStudies(filteredStudies, orders: _orders);
+  }
+
+  void addStudy(ProjectStudyModel study) {
+    _studies.insert(0, study);
+    notifyListeners();
+  }
+
+  void addOrder(OrderModel order) {
+    _orders.insert(0, order);
+    notifyListeners();
   }
 }
