@@ -8,7 +8,6 @@ import '../../repositories/api_workspace_repository.dart';
 import '../../services/audit_log_service.dart';
 import '../../services/sam_calculator_bridge.dart';
 import '../../widgets/order_details_dialog.dart';
-import '../../widgets/role_access_guard.dart';
 import '../../widgets/sam_brand_logo.dart';
 import '../project_study_detail_screen.dart';
 import '../store_catalog_management_screen.dart';
