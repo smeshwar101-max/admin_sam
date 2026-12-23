@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 enum AuditActionType {
   login,
+  loginFailed,
   logout,
   createUser,
   updateUser,
@@ -20,6 +22,7 @@ enum AuditActionType {
 class AuditLogService {
   final String baseUrl;
   final String? authToken;
+  final List> logs = [];
 
   AuditLogService({
     required this.baseUrl,
@@ -30,6 +33,8 @@ class AuditLogService {
     switch (actionType) {
       case AuditActionType.login:
         return 'auth.login';
+      case AuditActionType.loginFailed:
+        return 'auth.login_failed';
       case AuditActionType.logout:
         return 'auth.logout';
       case AuditActionType.createUser:
@@ -63,6 +68,15 @@ class AuditLogService {
     String targetId = '',
     Map<String, dynamic>? details,
   }) async {
+    final payload = <String, dynamic>{
+      'action': mapActionType(actionType),
+      'actor_id': actorId,
+      'target_id': targetId,
+      'details': details ?? const <String, dynamic>{},
+      'timestamp': DateTime.now().toUtc().toIso8601String(),
+    };
+    logs.insert(0, payload);
+
     final uri = Uri.parse('$baseUrl/api/audit-logs');
     final client = HttpClient();
     try {
@@ -71,13 +85,7 @@ class AuditLogService {
       if (authToken != null && authToken!.isNotEmpty) {
         request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $authToken');
       }
-      request.write(jsonEncode({
-        'action': mapActionType(actionType),
-        'actor_id': actorId,
-        'target_id': targetId,
-        'details': details ?? const <String, dynamic>{},
-        'timestamp': DateTime.now().toUtc().toIso8601String(),
-      }));
+      request.write(jsonEncode(payload));
       final response = await request.close();
       return response.statusCode >= 200 && response.statusCode < 300;
     } catch (_) {
@@ -85,6 +93,20 @@ class AuditLogService {
     } finally {
       client.close(force: true);
     }
+  }
+
+  Future<bool> record({
+    required AuditActionType actionType,
+    required String actorId,
+    String targetId = '',
+    Map<String, dynamic>? details,
+  }) {
+    return recordAction(
+      actionType: actionType,
+      actorId: actorId,
+      targetId: targetId,
+      details: details,
+    );
   }
 
   Future<List>> fetchLogs({int limit = 100}) async {
@@ -97,27 +119,34 @@ class AuditLogService {
       }
       final response = await request.close();
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        return const [];
+        return List>.from(logs);
       }
       final body = await response.transform(utf8.decoder).join();
       final decoded = jsonDecode(body);
+      List> parsed = const [];
       if (decoded is List) {
-        return decoded
+        parsed = decoded
+            .whereType()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+      } else if (decoded is Map && decoded['logs'] is List) {
+        parsed = (decoded['logs'] as List)
             .whereType()
             .map((e) => Map<String, dynamic>.from(e))
             .toList();
       }
-      if (decoded is Map && decoded['logs'] is List) {
-        return (decoded['logs'] as List)
-            .whereType()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList();
-      }
-      return const [];
+      logs
+        ..clear()
+        ..addAll(parsed);
+      return List>.from(logs);
     } catch (_) {
-      return const [];
+      return List>.from(logs);
     } finally {
       client.close(force: true);
     }
+  }
+
+  Future<List>> syncFromServer({int limit = 100}) {
+    return fetchLogs(limit: limit);
   }
 }
