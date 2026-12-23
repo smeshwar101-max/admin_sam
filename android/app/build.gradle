@@ -4,10 +4,23 @@ plugins {
     id "dev.flutter.flutter-gradle-plugin"
 }
 
+def keystoreProperties = new Properties()
+def keystorePropertiesFile = rootProject.file("key.properties")
+if (keystorePropertiesFile.exists()) {
+    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+}
+
+def resolveStoreFile = { ->
+    def propPath = keystoreProperties['storeFile'] ?: System.getenv('ANDROID_KEYSTORE_PATH')
+    return propPath ? file(propPath) : null
+}
+
+def enableMinify = (keystoreProperties['minifyEnabled'] ?: System.getenv('ENABLE_R8_MINIFY') ?: 'false').toString().toBoolean()
+
 android {
     namespace = "com.samenergy.admin"
     compileSdk = flutter.compileSdkVersion
-    ndkVersion = "27.0.12077973"
+    ndkVersion = "28.2.13676358"
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -26,9 +39,31 @@ android {
         versionName flutter.versionName
     }
 
+    signingConfigs {
+        release {
+            def storeFileObj = resolveStoreFile()
+            if (storeFileObj != null && storeFileObj.exists()) {
+                storeFile storeFileObj
+                storePassword keystoreProperties['storePassword'] ?: System.getenv('ANDROID_KEYSTORE_PASSWORD')
+                keyAlias keystoreProperties['keyAlias'] ?: System.getenv('ANDROID_KEY_ALIAS')
+                keyPassword keystoreProperties['keyPassword'] ?: System.getenv('ANDROID_KEY_PASSWORD')
+            }
+        }
+    }
+
     buildTypes {
         release {
-            signingConfig signingConfigs.debug
+            def storeFileObj = resolveStoreFile()
+            if (storeFileObj != null && storeFileObj.exists()) {
+                signingConfig signingConfigs.release
+            } else {
+                signingConfig signingConfigs.debug
+            }
+            minifyEnabled enableMinify
+            shrinkResources enableMinify
+            if (enableMinify) {
+                proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            }
         }
     }
 }
