@@ -1,56 +1,13 @@
 import 'dart:convert';
-import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:http/http.dart' as http;
 import '../models/audit_log_entry.dart';
 
-class AuditLogService extends ChangeNotifier {
-  static const String _storageKey = 'sam_energy_audit_logs_v1';
-  static const int _maxEntries = 500;
+class AuditLogService {
+  final List<AuditLogEntry> _logs = [];
 
-  static const FlutterSecureStorage _storage = FlutterSecureStorage(
-    aOptions: AndroidOptions(encryptedSharedPreferences: true),
-    iOptions: IOSOptions(
-      accessibility: KeychainAccessibility.first_unlock_this_device,
-    ),
-  );
+  List<AuditLogEntry> get logs => List.unmodifiable(_logs);
 
-  final List<AuditLogEntry> _entries = [];
-  bool _loaded = false;
-
-  List<AuditLogEntry> get entries => List.unmodifiable(_entries);
-  bool get isLoaded => _loaded;
-
-  Future<void> loadLogs() async {
-    try {
-      final raw = await _storage.read(key: _storageKey);
-      if (raw == null || raw.trim().isEmpty) {
-        _loaded = true;
-        notifyListeners();
-        return;
-      }
-      final decoded = jsonDecode(raw);
-      if (decoded is List) {
-        final parsed = <AuditLogEntry>[];
-        for (final item in decoded) {
-          if (item is Map) {
-            try {
-              parsed.add(
-                AuditLogEntry.fromJson(Map<String, dynamic>.from(item)),
-              );
-            } catch (_) {}
-          }
-        }
-        _entries
-          ..clear()
-          ..addAll(parsed.take(_maxEntries));
-      }
-    } catch (e) {
-      debugPrint('[AUDIT_LOG] loadLogs failed: $e');
-    } finally {
-      _loaded = true;
-      notifyListeners();
-    }
-  }
+  Future<void> loadLogs() async {}
 
   Future<void> record({
     required String appName,
@@ -63,42 +20,111 @@ class AuditLogService extends ChangeNotifier {
     bool success = true,
   }) async {
     final entry = AuditLogEntry(
-      id: 'log_${DateTime.now().microsecondsSinceEpoch}',
-      timestamp: DateTime.now(),
-      appName: appName.trim().isEmpty ? 'admin_sam' : appName.trim(),
-      actorId: actorId.trim().isEmpty ? 'anonymous' : actorId.trim(),
-      actorName: actorName.trim().isEmpty ? 'مستخدم غير معروف' : actorName.trim(),
-      actorRole: actorRole.trim().isEmpty ? 'unknown' : actorRole.trim(),
+      id: 'local_${DateTime.now().microsecondsSinceEpoch}',
+      appName: appName,
+      actorId: actorId,
+      actorName: actorName,
+      actorRole: actorRole,
       actionType: actionType,
-      summary: summary.trim(),
+      summary: summary,
       targetId: targetId,
       success: success,
+      createdAt: DateTime.now(),
     );
-
-    _entries.insert(0, entry);
-    if (_entries.length > _maxEntries) {
-      _entries.removeRange(_maxEntries, _entries.length);
-    }
-    notifyListeners();
-    await _persist();
+    _logs.insert(0, entry);
   }
 
-  Future<void> clearLogs() async {
-    _entries.clear();
-    notifyListeners();
+  Future<String?> syncFromServer({
+    required String baseUrl,
+    String? bearerToken,
+    String? appName,
+    int limit = 150,
+  }) async {
+    final cleanBase = baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    if (cleanBase.isEmpty) return 'رابط الخادم غير مضبوط.';
+
+    final query = <String, String>{'limit': '$limit'};
+    if (appName != null && appName.isNotEmpty && appName != 'all') {
+      query['app_name'] = appName;
+    }
+
+    final uri =
+        Uri.parse('$cleanBase/api/audit-logs').replace(queryParameters: query);
+    final headers = <String, String>{
+      'Accept': 'application/json',
+      if (bearerToken != null && bearerToken.trim().isNotEmpty)
+        'Authorization': 'Bearer ${bearerToken.trim()}',
+    };
+
     try {
-      await _storage.delete(key: _storageKey);
+      final resp =
+          await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        return 'فشل جلب السجل المركزي (${resp.statusCode}).';
+      }
+
+      final decoded = jsonDecode(resp.body);
+      final rawList = decoded is Map && decoded['logs'] is List
+          ? decoded['logs'] as List
+          : (decoded is List ? decoded : const []);
+
+      final mergedByKey = <String, AuditLogEntry>{};
+      for (final e in _logs) {
+        mergedByKey[e.id] = e;
+      }
+
+      for (final item in rawList) {
+        if (item is! Map) continue;
+        final id = (item['id'] ?? '').toString();
+        if (id.isEmpty) continue;
+        final remoteApp = (item['app_name'] ?? 'admin_sam').toString();
+        final actionRaw = (item['action_type'] ?? '').toString();
+        final createdStr = (item['created_at'] ?? '').toString();
+        final createdAt = DateTime.tryParse(createdStr) ?? DateTime.now();
+
+        mergedByKey['srv_$id'] = AuditLogEntry(
+          id: 'srv_$id',
+          appName: remoteApp,
+          actorId: (item['actor_id'] ?? '').toString(),
+          actorName: (item['actor_name'] ?? '').toString(),
+          actorRole: (item['actor_role'] ?? '').toString(),
+          actionType: _mapActionType(actionRaw),
+          summary: (item['summary'] ?? '').toString(),
+          targetId: item['target_id']?.toString(),
+          success: item['success'] != false,
+          createdAt: createdAt,
+        );
+      }
+
+      final merged = mergedByKey.values.toList()
+        ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+      _logs
+        ..clear()
+        ..addAll(merged);
+      return null;
     } catch (e) {
-      debugPrint('[AUDIT_LOG] clearLogs failed: $e');
+      return 'تعذر مزامنة السجل المركزي: $e';
     }
   }
 
-  Future<void> _persist() async {
-    try {
-      final payload = jsonEncode(_entries.map((e) => e.toJson()).toList());
-      await _storage.write(key: _storageKey, value: payload);
-    } catch (e) {
-      debugPrint('[AUDIT_LOG] _persist failed: $e');
+  AuditActionType _mapActionType(String raw) {
+    switch (raw) {
+      case 'loginSuccess':
+      case 'login_success':
+        return AuditActionType.loginSuccess;
+      case 'sessionRestored':
+      case 'session_restored':
+        return AuditActionType.sessionRestored;
+      case 'bootstrapLoaded':
+      case 'bootstrap_loaded':
+        return AuditActionType.bootstrapLoaded;
+      case 'bootstrapFailed':
+      case 'bootstrap_failed':
+        return AuditActionType.bootstrapFailed;
+      case 'logout':
+        return AuditActionType.logout;
+      default:
+        return AuditActionType.bootstrapLoaded;
     }
   }
 }
