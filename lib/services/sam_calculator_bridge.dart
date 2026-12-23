@@ -88,7 +88,7 @@ class SamCalculatorBridge {
       title: title.trim().isEmpty ? 'دراسة منظومة شمسية' : title.trim(),
       studyType: studyType.trim().isEmpty ? 'منزلية' : studyType.trim(),
       estimatedTotal: estimatedTotal,
-      summaryNotes: summaryNotes.trim(),
+      notes: summaryNotes.trim(),
       createdAt: DateTime.now(),
     );
     controller.addStudy(study);
@@ -103,19 +103,38 @@ class SamCalculatorBridge {
     required String customerPhone,
     String notes = '',
   }) {
+    return submitInvoiceOrder(
+      store: store,
+      study: study,
+      amount: amount,
+      customerName: customerName,
+      customerPhone: customerPhone,
+      notes: notes,
+    );
+  }
+
+  OrderModel? submitInvoiceOrder({
+    required StoreModel store,
+    required ProjectStudyModel study,
+    required double amount,
+    required String customerName,
+    required String customerPhone,
+    String notes = '',
+  }) {
     if (!canSubmitOrder()) return null;
+
+    final requester = customerName.trim().isNotEmpty
+        ? customerName.trim()
+        : (controller.currentAdmin?.name ?? 'عميل');
 
     final order = OrderModel(
       id: 'ord_${DateTime.now().microsecondsSinceEpoch}',
       storeId: store.id,
       storeName: store.name,
-      studyId: study.id,
-      studyTitle: study.title,
-      customerName: customerName.trim(),
-      customerPhone: customerPhone.trim(),
-      amount: amount,
-      status: 'pending',
-      notes: notes.trim(),
+      requesterName: requester,
+      linkedStudyId: study.id,
+      totalAmount: amount,
+      status: OrderStatus.pending,
       createdAt: DateTime.now(),
     );
     controller.addOrder(order);
