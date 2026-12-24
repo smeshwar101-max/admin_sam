@@ -152,17 +152,24 @@ class ApiWorkspaceRepository implements WorkspaceRepository {
       path: '/api/auth/login',
       body: {
         'phone_or_email': phoneOrEmail.trim(),
+        'email': phoneOrEmail.trim(),
         'password': password,
       },
     );
     if (data is! Map<String, dynamic>) {
       throw const FormatException('استجابة تسجيل الدخول غير صالحة.');
     }
-    final token = (data['token'] ?? data['accessToken'] ?? '').toString().trim();
+    final root = data['data'] is Map<String, dynamic>
+        ? data['data'] as Map<String, dynamic>
+        : data;
+    final token =
+        (root['token'] ?? root['accessToken'] ?? data['token'] ?? '')
+            .toString()
+            .trim();
     if (token.isNotEmpty) {
       authToken = token;
     }
-    final rawUser = data['user'];
+    final rawUser = root['user'] ?? data['user'];
     if (rawUser is Map<String, dynamic>) {
       return _userFromJson(rawUser);
     }
@@ -203,28 +210,59 @@ class ApiWorkspaceRepository implements WorkspaceRepository {
     await createUserAccount(user: user, password: password);
   }
 
+  Map<String, dynamic> _unwrapPayload(dynamic raw) {
+    if (raw is! Map) return const {};
+    final map = Map<String, dynamic>.from(raw);
+    if (map['data'] is Map) {
+      return Map<String, dynamic>.from(map['data'] as Map);
+    }
+    return map;
+  }
+
+  List> _extractList(
+    Map<String, dynamic> source,
+    List<String> keys,
+  ) {
+    for (final key in keys) {
+      final val = source[key];
+      if (val is List) {
+        return val
+            .where((e) => e is Map)
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList();
+      }
+    }
+    return const [];
+  }
+
   @override
   Future<WorkspaceSnapshot> loadAll() async {
-    final data = await _request(method: 'GET', path: '/api/workspace/bootstrap');
-    if (data is! Map<String, dynamic>) {
+    dynamic raw;
+    try {
+      raw = await _request(method: 'GET', path: '/api/workspace/bootstrap');
+    } on HttpException catch (e) {
+      if (e.message.contains('(404)')) {
+        raw = await _request(method: 'GET', path: '/api/bootstrap');
+      } else {
+        rethrow;
+      }
+    }
+
+    final data = _unwrapPayload(raw);
+    if (data.isEmpty) {
       return const WorkspaceSnapshot();
     }
 
-    final rawUsers = (data['users'] as List?) ?? const [];
-    final rawStores = (data['stores'] as List?) ?? const [];
-    final rawOrders = (data['orders'] as List?) ?? const [];
-    final rawStudies = (data['studies'] as List?) ?? const [];
-
-    List<Map<String, dynamic>> asMaps(List raw) => raw
-        .where((e) => e is Map)
-        .map((e) => Map<String, dynamic>.from(e as Map))
-        .toList();
+    final rawUsers = _extractList(data, ['users', 'adminUsers', 'accounts']);
+    final rawStores = _extractList(data, ['stores', 'branches']);
+    final rawOrders = _extractList(data, ['orders', 'invoices', 'bills']);
+    final rawStudies = _extractList(data, ['studies', 'projects', 'projectStudies']);
 
     return WorkspaceSnapshot(
-      users: asMaps(rawUsers).map(_userFromJson).toList(),
-      stores: asMaps(rawStores).map(StoreModel.fromJson).toList(),
-      orders: asMaps(rawOrders).map(OrderModel.fromJson).toList(),
-      studies: asMaps(rawStudies).map(ProjectStudyModel.fromJson).toList(),
+      users: rawUsers.map(_userFromJson).toList(),
+      stores: rawStores.map(StoreModel.fromJson).toList(),
+      orders: rawOrders.map(OrderModel.fromJson).toList(),
+      studies: rawStudies.map(ProjectStudyModel.fromJson).toList(),
     );
   }
 
