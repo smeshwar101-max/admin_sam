@@ -12,7 +12,7 @@ import 'workspace_repository.dart';
 
 class SqliteWorkspaceRepository implements WorkspaceRepository {
   static const String _dbName = 'sam_energy_workspace.db';
-  static const int _dbVersion = 1;
+  static const int _dbVersion = 2;
 
   Database? _database;
 
@@ -35,7 +35,8 @@ class SqliteWorkspaceRepository implements WorkspaceRepository {
             phoneOrEmail TEXT NOT NULL,
             role TEXT NOT NULL,
             isActive INTEGER NOT NULL,
-            permissionsJson TEXT NOT NULL
+            permissionsJson TEXT NOT NULL,
+            storeId TEXT
           )
         ''');
 
@@ -72,6 +73,15 @@ class SqliteWorkspaceRepository implements WorkspaceRepository {
             notes TEXT NOT NULL
           )
         ''');
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          final columns = await db.rawQuery('PRAGMA table_info(users)');
+          final hasStoreId = columns.any((col) => col['name'] == 'storeId');
+          if (!hasStoreId) {
+            await db.execute('ALTER TABLE users ADD COLUMN storeId TEXT');
+          }
+        }
       },
     );
 
@@ -319,6 +329,7 @@ class SqliteWorkspaceRepository implements WorkspaceRepository {
         'role': user.role,
         'isActive': user.isActive ? 1 : 0,
         'permissionsJson': jsonEncode(user.permissions),
+        'storeId': user.storeId,
       };
 
   AdminUserModel _userFromRow(Map<String, Object?> row) {
@@ -332,6 +343,7 @@ class SqliteWorkspaceRepository implements WorkspaceRepository {
       role: row['role'] as String,
       isActive: ((row['isActive'] as int?) ?? 0) == 1,
       permissions: permissions,
+      storeId: row['storeId'] as String?,
     );
   }
 
@@ -402,3 +414,4 @@ class SqliteWorkspaceRepository implements WorkspaceRepository {
         notes: (row['notes'] as String?) ?? '',
       );
 }
+
