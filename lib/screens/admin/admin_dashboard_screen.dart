@@ -45,6 +45,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
   void initState() {
     super.initState();
     _tabController = TabController(length: 4, vsync: this);
+    _tabController.addListener(() {
+      if (mounted) {
+        setState(() {});
+      }
+    });
     _bridge = SamCalculatorBridge(controller: widget.controller);
     _auditLogService = AuditLogService(
       baseUrl: widget.apiRepository?.baseUrl ?? '',
@@ -126,7 +131,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
       permissions: const [],
     );
 
-    final result = await showDialog<Map<String, dynamic>>(
+    final result = await showDialog>(
       context: context,
       builder: (_) => UserPermissionDialog(user: draftUser),
     );
@@ -231,126 +236,138 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
             body: Column(
               children: [
                 BootstrapDiagnosticsBanner(controller: widget.controller),
-                Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          decoration: const InputDecoration(
-                            hintText: 'بحث برقم الطلب أو المتجر أو العميل...',
-                            prefixIcon: Icon(Icons.search),
-                            border: OutlineInputBorder(),
-                            isDense: true,
+                if (_tabController.index == 0)
+                  Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            decoration: const InputDecoration(
+                              hintText: 'بحث برقم الطلب أو المتجر أو العميل...',
+                              prefixIcon: Icon(Icons.search),
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                            onChanged: (v) => setState(() => _searchQuery = v),
                           ),
-                          onChanged: (v) => setState(() => _searchQuery = v),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      DropdownButton<String>(
-                        value: _orderStatusFilter,
-                        items: const [
-                          DropdownMenuItem(value: 'all', child: Text('الكل')),
-                          DropdownMenuItem(value: 'pending', child: Text('قيد الانتظار')),
-                          DropdownMenuItem(value: 'approved', child: Text('مقبول')),
-                          DropdownMenuItem(value: 'rejected', child: Text('مرفوض')),
-                          DropdownMenuItem(value: 'completed', child: Text('مكتمل')),
-                        ],
-                        onChanged: (v) {
-                          if (v != null) setState(() => _orderStatusFilter = v);
-                        },
-                      ),
-                    ],
+                        const SizedBox(width: 8),
+                        DropdownButton<String>(
+                          value: _orderStatusFilter,
+                          items: const [
+                            DropdownMenuItem(value: 'all', child: Text('الكل')),
+                            DropdownMenuItem(value: 'pending', child: Text('قيد الانتظار')),
+                            DropdownMenuItem(value: 'approved', child: Text('مقبول')),
+                            DropdownMenuItem(value: 'rejected', child: Text('مرفوض')),
+                            DropdownMenuItem(value: 'completed', child: Text('مكتمل')),
+                          ],
+                          onChanged: (v) {
+                            if (v != null) setState(() => _orderStatusFilter = v);
+                          },
+                        ),
+                      ],
+                    ),
                   ),
-                ),
                 Expanded(
                   child: TabBarView(
                     controller: _tabController,
                     children: [
-                      ListView.builder(
-                        itemCount: filteredOrders.length,
-                        itemBuilder: (context, index) {
-                          final order = filteredOrders[index];
-                          return ListTile(
-                            title: Text('${order.storeName} • ${order.requesterName}'),
-                            subtitle: Text(
-                              'المبلغ: ${order.totalAmount.toStringAsFixed(0)} • الحالة: ${_statusLabel(order.status)}',
-                            ),
-                            onTap: () {
-                              showDialog<void>(
-                                context: context,
-                                builder: (_) => OrderDetailsDialog(
-                                  order: order,
-                                  statusLabelBuilder: _statusLabel,
-                                  canChangeStatus: admin?.canManageOrders() ?? false,
-                                  onStatusChanged: (newStatus) {
-                                    widget.controller.updateOrderStatus(order.id, newStatus);
+                      filteredOrders.isEmpty
+                          ? const Center(child: Text('لا توجد طلبات أو فواتير مطابقة حالياً.'))
+                          : ListView.builder(
+                              itemCount: filteredOrders.length,
+                              itemBuilder: (context, index) {
+                                final order = filteredOrders[index];
+                                return ListTile(
+                                  title: Text('${order.storeName} • ${order.requesterName}'),
+                                  subtitle: Text(
+                                    'المبلغ: ${order.totalAmount.toStringAsFixed(0)} • الحالة: ${_statusLabel(order.status)}',
+                                  ),
+                                  onTap: () {
+                                    showDialog<void>(
+                                      context: context,
+                                      builder: (_) => OrderDetailsDialog(
+                                        order: order,
+                                        statusLabelBuilder: _statusLabel,
+                                        canChangeStatus: admin?.canManageOrders() ?? false,
+                                        onStatusChanged: (newStatus) {
+                                          widget.controller.updateOrderStatus(order.id, newStatus);
+                                        },
+                                      ),
+                                    );
                                   },
-                                ),
-                              );
-                            },
-                          );
-                        },
-                      ),
-                      ListView.builder(
-                        itemCount: widget.controller.studies.length,
-                        itemBuilder: (context, index) {
-                          final study = widget.controller.studies[index];
-                          return ListTile(
-                            title: Text(study.title),
-                            subtitle: Text(
-                              'النوع: ${study.studyType} • الإجمالي: ${study.estimatedTotal.toStringAsFixed(0)}',
-                            ),
-                            onTap: () {
-                              Navigator.of(context).push(
-                                MaterialPageRoute(
-                                  builder: (_) => ProjectStudyDetailScreen(
-                                    study: study,
-                                    stores: widget.controller.stores,
-                                    orders: widget.controller.orders,
-                                    currentUserName: admin?.name ?? 'إداري',
-                                    onOrderCreated: (newOrder) {
-                                      widget.controller.createOrder(newOrder);
-                                    },
-                                    onOrderStatusChanged: (orderId, status) {
-                                      widget.controller.updateOrderStatus(orderId, status);
-                                    },
-                                  ),
-                                ),
-                              );
-                            },
-                          );
-                        },
-                      ),
-                      ListView.builder(
-                        itemCount: widget.controller.stores.length,
-                        itemBuilder: (context, index) {
-                          final store = widget.controller.stores[index];
-                          return ListTile(
-                            title: Text(store.name),
-                            subtitle: Text('الطلبات: ${store.ordersCount}'),
-                            trailing: IconButton(
-                              icon: const Icon(Icons.inventory_2),
-                              onPressed: () {
-                                Navigator.of(context).push(
-                                  MaterialPageRoute(
-                                    builder: (_) => StoreCatalogManagementScreen(
-                                      store: store,
-                                      controller: widget.controller,
-                                    ),
-                                  ),
                                 );
                               },
                             ),
-                            onTap: () => _openStoreFormDialog(existing: store),
-                          );
-                        },
-                      ),
+                      widget.controller.studies.isEmpty
+                          ? const Center(child: Text('لا توجد دراسات مسجلة حالياً.'))
+                          : ListView.builder(
+                              itemCount: widget.controller.studies.length,
+                              itemBuilder: (context, index) {
+                                final study = widget.controller.studies[index];
+                                return ListTile(
+                                  title: Text(study.title),
+                                  subtitle: Text(
+                                    'النوع: ${study.studyType} • الإجمالي: ${study.estimatedTotal.toStringAsFixed(0)}',
+                                  ),
+                                  onTap: () {
+                                    Navigator.of(context).push(
+                                      MaterialPageRoute(
+                                        builder: (_) => ProjectStudyDetailScreen(
+                                          study: study,
+                                          stores: widget.controller.stores,
+                                          orders: widget.controller.orders,
+                                          currentUserName: admin?.name ?? 'إداري',
+                                          onOrderCreated: (newOrder) {
+                                            widget.controller.createOrder(newOrder);
+                                          },
+                                          onOrderStatusChanged: (orderId, status) {
+                                            widget.controller.updateOrderStatus(orderId, status);
+                                          },
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                );
+                              },
+                            ),
+                      widget.controller.stores.isEmpty
+                          ? const Center(child: Text('لا توجد متاجر ظاهرة حالياً.'))
+                          : ListView.builder(
+                              itemCount: widget.controller.stores.length,
+                              itemBuilder: (context, index) {
+                                final store = widget.controller.stores[index];
+                                return ListTile(
+                                  title: Text(store.name),
+                                  subtitle: Text('الطلبات: ${store.ordersCount}'),
+                                  trailing: IconButton(
+                                    icon: const Icon(Icons.inventory_2),
+                                    onPressed: () {
+                                      Navigator.of(context).push(
+                                        MaterialPageRoute(
+                                          builder: (_) => StoreCatalogManagementScreen(
+                                            store: store,
+                                            controller: widget.controller,
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                  onTap: () => _openStoreFormDialog(existing: store),
+                                );
+                              },
+                            ),
                       Builder(
                         builder: (context) {
                           if (!widget.controller.canManageUsers()) {
                             return const Center(
                               child: Text('لا تملك صلاحية إدارة المستخدمين.'),
+                            );
+                          }
+                          if (widget.controller.users.isEmpty) {
+                            return const Center(
+                              child: Text('لا توجد حسابات مستخدمين مسجلة حالياً.'),
                             );
                           }
                           return ListView.builder(
