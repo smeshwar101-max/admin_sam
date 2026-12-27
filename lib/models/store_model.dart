@@ -42,14 +42,72 @@ class StoreModel {
         'orders_count': ordersCount,
       };
 
+  static String _readString(
+    dynamic value, {
+    String fallback = '',
+  }) {
+    if (value == null) return fallback;
+    final text = value.toString().trim();
+    return text.isEmpty ? fallback : text;
+  }
+
+  static bool _readBool(
+    dynamic value, {
+    bool fallback = true,
+  }) {
+    if (value == null) return fallback;
+    if (value is bool) return value;
+    if (value is num) return value != 0;
+    if (value is String) {
+      final normalized = value.trim().toLowerCase();
+      if (normalized == 'true' || normalized == '1' || normalized == 'yes' || normalized == 'active') {
+        return true;
+      }
+      if (normalized == 'false' || normalized == '0' || normalized == 'no' || normalized == 'inactive') {
+        return false;
+      }
+    }
+    return fallback;
+  }
+
+  static int _readInt(
+    dynamic value, {
+    int fallback = 0,
+  }) {
+    if (value == null) return fallback;
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    if (value is String) {
+      final trimmed = value.trim();
+      if (trimmed.isEmpty) return fallback;
+      return int.tryParse(trimmed) ?? double.tryParse(trimmed)?.toInt() ?? fallback;
+    }
+    return fallback;
+  }
+
   factory StoreModel.fromJson(Map<String, dynamic> json) {
     return StoreModel(
-      id: (json['id'] as String?) ?? '',
-      name: (json['name'] as String?) ?? '',
-      cityOrBranch: (json['city_or_branch'] as String?) ?? '',
-      managerName: (json['manager_name'] as String?) ?? '',
-      isActive: (json['is_active'] as bool?) ?? true,
-      ordersCount: (json['orders_count'] as int?) ?? 0,
+      id: _readString(json['id'] ?? json['store_id'] ?? json['storeId']),
+      name: _readString(
+        json['name'] ?? json['store_name'] ?? json['storeName'],
+        fallback: 'متجر بدون اسم',
+      ),
+      cityOrBranch: _readString(
+        json['city_or_branch'] ?? json['cityOrBranch'] ?? json['city'] ?? json['branch'],
+        fallback: 'غير محدد',
+      ),
+      managerName: _readString(
+        json['manager_name'] ?? json['managerName'] ?? json['manager'],
+        fallback: 'غير محدد',
+      ),
+      isActive: _readBool(
+        json['is_active'] ?? json['isActive'] ?? json['active'],
+        fallback: true,
+      ),
+      ordersCount: _readInt(
+        json['orders_count'] ?? json['ordersCount'] ?? json['orders_total'],
+        fallback: 0,
+      ),
     );
   }
 }
