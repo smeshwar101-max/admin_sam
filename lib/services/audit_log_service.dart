@@ -1,152 +1,104 @@
-import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import '../models/audit_log_entry.dart';
 
-enum AuditActionType {
-  login,
-  loginFailed,
-  logout,
-  createUser,
-  updateUser,
-  deleteUser,
-  createStore,
-  updateStore,
-  deleteStore,
-  createOrder,
-  updateOrder,
-  deleteOrder,
-  exportReport,
-  other,
-}
+class AuditLogService extends ChangeNotifier {
+  static const String _storageKey = 'sam_energy_audit_logs_v1';
+  static const int _maxEntries = 500;
 
-class AuditLogService {
-  final String baseUrl;
-  final String? authToken;
-  final List<Map<String, dynamic>> logs = [];
+  static const FlutterSecureStorage _storage = FlutterSecureStorage(
+    aOptions: AndroidOptions(encryptedSharedPreferences: true),
+    iOptions: IOSOptions(
+      accessibility: KeychainAccessibility.first_unlock_this_device,
+    ),
+  );
 
-  AuditLogService({
-    required this.baseUrl,
-    this.authToken,
-  });
+  final List<AuditLogEntry> _entries = [];
+  bool _loaded = false;
 
-  String mapActionType(AuditActionType actionType) {
-    switch (actionType) {
-      case AuditActionType.login:
-        return 'auth.login';
-      case AuditActionType.loginFailed:
-        return 'auth.login_failed';
-      case AuditActionType.logout:
-        return 'auth.logout';
-      case AuditActionType.createUser:
-        return 'users.create';
-      case AuditActionType.updateUser:
-        return 'users.update';
-      case AuditActionType.deleteUser:
-        return 'users.delete';
-      case AuditActionType.createStore:
-        return 'stores.create';
-      case AuditActionType.updateStore:
-        return 'stores.update';
-      case AuditActionType.deleteStore:
-        return 'stores.delete';
-      case AuditActionType.createOrder:
-        return 'orders.create';
-      case AuditActionType.updateOrder:
-        return 'orders.update';
-      case AuditActionType.deleteOrder:
-        return 'orders.delete';
-      case AuditActionType.exportReport:
-        return 'reports.export';
-      case AuditActionType.other:
-        return 'system.other';
-    }
-  }
+  List<AuditLogEntry> get entries => List.unmodifiable(_entries);
+  bool get isLoaded => _loaded;
 
-  Future<bool> recordAction({
-    required AuditActionType actionType,
-    required String actorId,
-    String targetId = '',
-    Map<String, dynamic>? details,
-  }) async {
-    final payload = <String, dynamic>{
-      'action': mapActionType(actionType),
-      'actor_id': actorId,
-      'target_id': targetId,
-      'details': details ?? const <String, dynamic>{},
-      'timestamp': DateTime.now().toUtc().toIso8601String(),
-    };
-    logs.insert(0, payload);
-
-    final uri = Uri.parse('$baseUrl/api/audit-logs');
-    final client = HttpClient();
+  Future<void> loadLogs() async {
     try {
-      final request = await client.postUrl(uri);
-      request.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
-      if (authToken != null && authToken!.isNotEmpty) {
-        request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $authToken');
+      final raw = await _storage.read(key: _storageKey);
+      if (raw == null || raw.trim().isEmpty) {
+        _loaded = true;
+        notifyListeners();
+        return;
       }
-      request.write(jsonEncode(payload));
-      final response = await request.close();
-      return response.statusCode >= 200 && response.statusCode < 300;
-    } catch (_) {
-      return false;
-    } finally {
-      client.close(force: true);
-    }
-  }
-
-  Future<bool> record({
-    required AuditActionType actionType,
-    required String actorId,
-    String targetId = '',
-    Map<String, dynamic>? details,
-  }) {
-    return recordAction(
-      actionType: actionType,
-      actorId: actorId,
-      targetId: targetId,
-      details: details,
-    );
-  }
-
-  Future<List<Map<String, dynamic>>> fetchLogs({int limit = 100}) async {
-    final uri = Uri.parse('$baseUrl/api/audit-logs?limit=$limit');
-    final client = HttpClient();
-    try {
-      final request = await client.getUrl(uri);
-      if (authToken != null && authToken!.isNotEmpty) {
-        request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $authToken');
-      }
-      final response = await request.close();
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        return List<Map<String, dynamic>>.from(logs);
-      }
-      final body = await response.transform(utf8.decoder).join();
-      final decoded = jsonDecode(body);
-      List<Map<String, dynamic>> parsed = const [];
+      final decoded = jsonDecode(raw);
       if (decoded is List) {
-        parsed = decoded
-            .whereType<Map>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList();
-      } else if (decoded is Map && decoded['logs'] is List) {
-        parsed = (decoded['logs'] as List)
-            .whereType<Map>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList();
+        final parsed = <AuditLogEntry>[];
+        for (final item in decoded) {
+          if (item is Map) {
+            try {
+              parsed.add(
+                AuditLogEntry.fromJson(Map<String, dynamic>.from(item)),
+              );
+            } catch (_) {}
+          }
+        }
+        _entries
+          ..clear()
+          ..addAll(parsed.take(_maxEntries));
       }
-      logs
-        ..clear()
-        ..addAll(parsed);
-      return List<Map<String, dynamic>>.from(logs);
-    } catch (_) {
-      return List<Map<String, dynamic>>.from(logs);
+    } catch (e) {
+      debugPrint('[AUDIT_LOG] loadLogs failed: $e');
     } finally {
-      client.close(force: true);
+      _loaded = true;
+      notifyListeners();
     }
   }
 
-  Future<List<Map<String, dynamic>>> syncFromServer({int limit = 100}) {
-    return fetchLogs(limit: limit);
+  Future<void> record({
+    required String appName,
+    required String actorId,
+    required String actorName,
+    required String actorRole,
+    required AuditActionType actionType,
+    required String summary,
+    String? targetId,
+    bool success = true,
+  }) async {
+    final entry = AuditLogEntry(
+      id: 'log_${DateTime.now().microsecondsSinceEpoch}',
+      timestamp: DateTime.now(),
+      appName: appName.trim().isEmpty ? 'admin_sam' : appName.trim(),
+      actorId: actorId.trim().isEmpty ? 'anonymous' : actorId.trim(),
+      actorName: actorName.trim().isEmpty ? 'مستخدم غير معروف' : actorName.trim(),
+      actorRole: actorRole.trim().isEmpty ? 'unknown' : actorRole.trim(),
+      actionType: actionType,
+      summary: summary.trim(),
+      targetId: targetId,
+      success: success,
+    );
+
+    _entries.insert(0, entry);
+    if (_entries.length > _maxEntries) {
+      _entries.removeRange(_maxEntries, _entries.length);
+    }
+    notifyListeners();
+    await _persist();
+  }
+
+  Future<void> clearLogs() async {
+    _entries.clear();
+    notifyListeners();
+    try {
+      await _storage.delete(key: _storageKey);
+    } catch (e) {
+      debugPrint('[AUDIT_LOG] clearLogs failed: $e');
+    }
+  }
+
+  Future<void> _persist() async {
+    try {
+      final payload = jsonEncode(_entries.map((e) => e.toJson()).toList());
+      await _storage.write(key: _storageKey, value: payload);
+    } catch (e) {
+      debugPrint('[AUDIT_LOG] _persist failed: $e');
+    }
   }
 }

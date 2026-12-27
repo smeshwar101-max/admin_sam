@@ -1,3 +1,4 @@
+// المسار: admin_sam/lib/services/sam_calculator_bridge.dart
 import '../controllers/app_workspace_controller.dart';
 import '../models/order_model.dart';
 import '../models/project_study_model.dart';
@@ -19,11 +20,7 @@ class SamCalculatorBridge {
       lastBridgeError = 'حسابك موقوف حالياً ولا يمكنك إجراء دراسات.';
       return false;
     }
-    final allowed = user.isAdminOrAbove ||
-        user.hasPermission('create_study') ||
-        user.role == 'supervisor' ||
-        user.role == 'user' ||
-        user.role == 'customer';
+    final allowed = user.canCreateStudy();
     if (!allowed) {
       lastBridgeError = 'عذراً، لا تملك صلاحية عمل أو حفظ الدراسات.';
       return false;
@@ -42,10 +39,7 @@ class SamCalculatorBridge {
       lastBridgeError = 'حسابك موقوف حالياً ولا يمكنك إرسال فواتير الشراء.';
       return false;
     }
-    final allowed = user.canManageOrders() ||
-        user.hasPermission('submit_order') ||
-        user.role == 'user' ||
-        user.role == 'customer';
+    final allowed = user.canSubmitInvoiceOrder();
     if (!allowed) {
       lastBridgeError = 'عذراً، لا تملك صلاحية إرسال فاتورة الشراء.';
       return false;
@@ -60,9 +54,9 @@ class SamCalculatorBridge {
       lastBridgeError = 'عذراً، لا تملك صلاحية إدارة المنتجات أو الأسعار.';
       return false;
     }
-    if (user.role == 'user' || user.role == 'customer') {
+    if (user.role == 'user') {
       lastBridgeError =
-          'عذراً، هذا الحساب يتيح الاطلاع على المتاجر وإرسال الفواتير فقط دون تعديل الأسعار أو المنتجات.';
+          'عذراً، دور المستخدم يتيح الاطلاع على المتاجر وإرسال الفواتير فقط دون تعديل الأسعار أو المنتجات.';
       return false;
     }
     final allowed = user.canManageStoreProducts(storeId);
@@ -86,58 +80,70 @@ class SamCalculatorBridge {
     final study = ProjectStudyModel(
       id: 'study_${DateTime.now().microsecondsSinceEpoch}',
       title: title.trim().isEmpty ? 'دراسة منظومة شمسية' : title.trim(),
-      studyType: studyType.trim().isEmpty ? 'منزلية' : studyType.trim(),
-      estimatedTotal: estimatedTotal,
+      studyType: studyType.trim().isEmpty ? 'home' : studyType.trim(),
+      estimatedTotal: estimatedTotal < 0 ? 0.0 : estimatedTotal,
       notes: summaryNotes.trim(),
       createdAt: DateTime.now(),
     );
-    controller.addStudy(study);
+    final saved = controller.addOrUpdateStudy(study);
+    if (!saved) {
+      lastBridgeError = controller.lastError ?? 'تعذر حفظ الدراسة.';
+      return null;
+    }
+    lastBridgeError = null;
     return study;
-  }
-
-  OrderModel? submitOrderFromCalculator({
-    required StoreModel store,
-    required ProjectStudyModel study,
-    required double amount,
-    required String customerName,
-    required String customerPhone,
-    String notes = '',
-  }) {
-    return submitInvoiceOrder(
-      store: store,
-      study: study,
-      amount: amount,
-      customerName: customerName,
-      customerPhone: customerPhone,
-      notes: notes,
-    );
   }
 
   OrderModel? submitInvoiceOrder({
     required StoreModel store,
-    required ProjectStudyModel study,
-    required double amount,
-    required String customerName,
-    required String customerPhone,
-    String notes = '',
+    required String requesterName,
+    required double totalAmount,
+    String? linkedStudyId,
   }) {
     if (!canSubmitOrder()) return null;
 
-    final requester = customerName.trim().isNotEmpty
-        ? customerName.trim()
-        : (controller.currentAdmin?.name ?? 'عميل');
+    if (!store.isActive) {
+      lastBridgeError = 'هذا المتجر موقوف حالياً ولا يستقبل طلبات جديدة.';
+      return null;
+    }
+
+    final cleanStudyId = (linkedStudyId ?? '').trim();
+    final normalizedStudyId = cleanStudyId.isEmpty ? null : cleanStudyId;
+
+    if (normalizedStudyId != null) {
+      final duplicate = controller.findPendingOrderForStudyAndStore(
+        studyId: normalizedStudyId,
+        storeId: store.id,
+      );
+      if (duplicate != null) {
+        lastBridgeError = null;
+        return duplicate;
+      }
+    }
+
+    final actorName = requesterName.trim().isNotEmpty
+        ? requesterName.trim()
+        : (controller.currentAdmin?.name.trim().isNotEmpty == true
+            ? controller.currentAdmin!.name.trim()
+            : 'مستخدم سام إنرجي');
 
     final order = OrderModel(
       id: 'ord_${DateTime.now().microsecondsSinceEpoch}',
       storeId: store.id,
       storeName: store.name,
-      requesterName: requester,
-      linkedStudyId: study.id,
-      totalAmount: amount,
+      requesterName: actorName,
+      linkedStudyId: normalizedStudyId,
+      totalAmount: totalAmount < 0 ? 0.0 : totalAmount,
       status: OrderStatus.pending,
       createdAt: DateTime.now(),
     );
-    controller.addOrder(order);
+    final created = controller.createOrder(order);
+    if (!created) {
+      lastBridgeError = controller.lastError ?? 'تعذر إرسال فاتورة الشراء.';
+      return null;
+    }
+    lastBridgeError = null;
     return order;
   }
 }
+
